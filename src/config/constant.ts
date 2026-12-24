@@ -1,3 +1,5 @@
+import { NativeModules } from 'react-native'
+
 export const PLAYER_BAR_SAFE_HEIGHT = 96
 export const HEADER_HEIGHT = 42
 export const LIST_ITEM_HEIGHT = 70
@@ -111,7 +113,14 @@ export const storageDataPrefixOld = {
   notificationTipEnable: '@notification_tip_enable',
 } as const
 
-export const APP_PROVIDER_NAME = 'com.lxwalnut.music.mobile.provider'
+// The CarWith build is installed under a spoofed applicationId, so the
+// FileProvider authority changes with it. Read it from native instead of
+// hardcoding the normal package.
+const nativePackageName = (NativeModules.CarWithModule as { applicationId?: string } | undefined)
+  ?.applicationId
+export const APP_PROVIDER_NAME = nativePackageName
+  ? `${nativePackageName}.provider`
+  : 'com.lxwalnut.music.mobile.provider'
 
 export const RELEASE_OWNER = 'WalnutBai'
 export const RELEASE_REPO = 'lx-lxwalnut-music-mobile'

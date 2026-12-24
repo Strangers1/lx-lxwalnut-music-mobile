@@ -11,7 +11,12 @@ import IsFontShadow from './Theme/IsFontShadow'
 import CustomBg from './Theme/CustomBg'
 import BottomPlayerOpacity from './Theme/BottomPlayerOpacity'
 import BottomPlayerRadius from './Theme/BottomPlayerRadius'
+import FollowCarWithTheme from './Theme/FollowCarWithTheme'
+import FollowSunTheme from './Theme/FollowSunTheme'
 import HideNavigationBar from './Basic/HideNavigationBar'
+import { isCarWithKuwo } from '@/utils/nativeModules/carWith'
+
+const isKuwo = isCarWithKuwo()
 
 export default memo(() => {
   const t = useI18n()
@@ -27,6 +32,8 @@ export default memo(() => {
       <IsDynamicBg />
       <IsDynamicBgGlobal />
       <IsAutoTheme />
+      {isKuwo ? <FollowCarWithTheme /> : null}
+      {isKuwo ? <FollowSunTheme /> : null}
       <CustomBg />
       <BottomPlayerOpacity />
       <BottomPlayerRadius />

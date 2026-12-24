@@ -154,6 +154,21 @@ def resolveReleaseSigning() {
 
 def releaseSigning = resolveReleaseSigning()
 
+// The CarWith POC must be installed as the spoofed package. Build it with
+//   ./gradlew assembleRelease -Pcarwith=true              (QQ Music, car UI)
+//   ./gradlew assembleRelease -Pkuwo=true                 (Kuwo projection UI)
+// and never mix it with the normal package on the same device. The manifest
+// components stay disabled in normal builds through ${carwithEnabled}.
+def kuwoBuild = (project.hasProperty('kuwo')
+    ? project.property('kuwo')
+    : 'false').toString().toBoolean()
+def carWithBuild = ((project.hasProperty('carwith')
+    ? project.property('carwith')
+    : 'false').toString().toBoolean()) || kuwoBuild
+def carWithApplicationId = (project.hasProperty('carwithApplicationId')
+    ? project.property('carwithApplicationId')
+    : (kuwoBuild ? 'cn.kuwo.player' : 'com.tencent.qqmusic')).toString()
+
 // A release variant is requested when the task name mentions release, or when a
 // lifecycle task aggregates it (build / assemble / bundle run every variant).
 def releaseRequested = project.gradle.startParameter.taskNames.any { task ->
@@ -178,11 +193,20 @@ android {
 
     namespace "com.lxwalnut.music.mobile"
     defaultConfig {
-        applicationId "com.lxwalnut.music.mobile"
+        applicationId carWithBuild ? carWithApplicationId : "com.lxwalnut.music.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode verCode
         versionName verName
+        manifestPlaceholders = [
+            carwithEnabled: carWithBuild ? "true" : "false",
+            // QQ's third-party Binder and its component aliases only make sense
+            // for com.tencent.qqmusic; the Kuwo flavour is projection-only.
+            carwithQQEnabled: (carWithBuild && !kuwoBuild) ? "true" : "false",
+            carwithKuwoEnabled: kuwoBuild ? "true" : "false",
+        ]
+        buildConfigField "boolean", "CARWITH_ENABLED", carWithBuild.toString()
+        buildConfigField "boolean", "CARWITH_KUWO", kuwoBuild.toString()
     }
 
     splits {
@@ -212,7 +236,9 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
-            applicationIdSuffix ".dev"
+            // CarWith resolves the service by package name; a .dev suffix
+            // would make the debug APK invisible to it.
+            if (!carWithBuild) applicationIdSuffix ".dev"
         }
         release {
             // Signing material is resolved before the android block: a release
@@ -242,6 +268,9 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // MediaBrowserServiceCompat for the CarWith voice-search shim. Same
+    // version as the RNTP module so the MediaSessionCompat token types match.
+    implementation 'androidx.media:media:1.7.0'
     if (System.getenv("NO_FLIPPER") != "1") {
         implementation("com.facebook.react:flipper-integration")
     }

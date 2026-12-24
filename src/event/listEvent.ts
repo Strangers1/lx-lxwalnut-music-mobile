@@ -27,9 +27,11 @@ const updateUserList = async (userLists: LX.List.UserListInfo[]) => {
   setUserList(userLists)
 }
 
-const checkListExist = (changedIds: string[]) => {
-  const index = changedIds.indexOf(listState.activeListId)
-  if (index < 0 || listState.allList.some((l) => l.id == listState.activeListId)) return
+const checkListExist = (_changedIds?: string[]) => {
+  const activeListId = listState.activeListId
+  if (!activeListId) return
+  if (listState.allList.some((l) => l.id == activeListId)) return
+  // 歌单被删除/被同步覆盖时先切回默认列表，再通知 UI 刷新，避免界面停留在已不存在的列表上出现空白页
   setActiveList(LIST_IDS.DEFAULT)
 }
 
@@ -68,6 +70,8 @@ class ListEvent extends Event {
     const oldIds = userLists.map((l) => l.id)
     const changedIds = listDataOverwrite(listData)
     await updateUserList(userLists)
+    // 先校正当前列表，再写入歌曲和刷新界面，避免列表被远端删除时 UI 引用失效列表出现空白
+    checkListExist(changedIds)
     const removedList = oldIds.filter((id) => !allMusicList.has(id))
     if (removedList.length) await removeListMusics(removedList)
     const allListIds = [LIST_IDS.DEFAULT, LIST_IDS.LOVE, ...userLists.map((l) => l.id)]
@@ -77,7 +81,6 @@ class ListEvent extends Event {
     ])
     global.app_event.myListMusicUpdate(changedIds)
     this.emit('list_data_overwrite', listData, isRemote)
-    checkListExist(changedIds)
     if (!isRemote) {
       await logOperation({ action: 'list_data_overwrite', data: listData })
       markListsChanged()
@@ -100,10 +103,10 @@ class ListEvent extends Event {
   async list_remove(ids: string[], isRemote: boolean = false) {
     const changedIds = userListsRemove(ids)
     await updateUserList(userLists)
+    checkListExist(changedIds)
     await removeListMusics(ids)
     this.emit('list_remove', ids, isRemote)
     global.app_event.myListMusicUpdate(changedIds)
-    checkListExist(changedIds)
     if (!isRemote) {
       await logOperation({ action: 'list_remove', data: ids })
       markListsChanged()

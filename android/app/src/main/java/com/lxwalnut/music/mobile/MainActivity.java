@@ -42,17 +42,64 @@ public class MainActivity extends NavigationActivity {
         Intent intent = normalizeSharedFileIntent(getIntent());
         if (intent != null) setIntent(intent);
         super.onCreate(savedInstanceState);
+        if (BuildConfig.CARWITH_ENABLED && BuildConfig.CARWITH_KUWO) {
+            // Kuwo projection: the visible UI is the car surface. Warm the
+            // display monitor/keep-alive and treat a launch intent that carries
+            // a song keyword as a voice request.
+            com.lxwalnut.music.mobile.carwith.CarWithDisplayMonitor.INSTANCE.start(getApplicationContext());
+            com.lxwalnut.music.mobile.carwith.KeepAliveService.Companion.start(this);
+            com.lxwalnut.music.mobile.carwith.CarWithVoice.INSTANCE.handle(this, getIntent());
+        }
         setupEdgeToEdge();
+        if (BuildConfig.CARWITH_ENABLED && BuildConfig.CARWITH_KUWO) {
+            setupActiveWindowReporting();
+        }
     }
+
+    private int lastReportedWinW = -1;
+    private int lastReportedWinH = -1;
+    private int lastReportedDisplayId = -1;
+
+    /**
+     * CarWith runs this Activity on a virtual display while RN's Dimensions keep
+     * reporting the phone screen. Report the real window geometry (and which
+     * display it is on) to JS on every layout change so the UI can pick the
+     * landscape layout while projected and restore the phone layout afterwards.
+     */
+    private void setupActiveWindowReporting() {
+        View decor = getWindow().getDecorView();
+        decor.addOnLayoutChangeListener((v, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            int w = right - left;
+            int h = bottom - top;
+            if (w <= 0 || h <= 0) return;
+            android.view.Display display = v.getDisplay();
+            int displayId = display == null
+                ? android.view.Display.DEFAULT_DISPLAY : display.getDisplayId();
+            if (w == lastReportedWinW && h == lastReportedWinH && displayId == lastReportedDisplayId) {
+                return;
+            }
+            lastReportedWinW = w;
+            lastReportedWinH = h;
+            lastReportedDisplayId = displayId;
+            float scale = getResources().getDisplayMetrics().density;
+            com.lxwalnut.music.mobile.carwith.CarWithBridge.INSTANCE.init(this);
+            com.lxwalnut.music.mobile.carwith.CarWithBridge.INSTANCE
+                .emitActiveWindow(w, h, scale, displayId);
+        });
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        com.lxwalnut.music.mobile.carwith.CarWithBridge.INSTANCE.setAppForeground(true);
         android.util.Log.i("LX_LIFECYCLE", "MainActivity onResume task=" + getTaskId());
     }
 
     @Override
     protected void onPause() {
         android.util.Log.i("LX_LIFECYCLE", "MainActivity onPause task=" + getTaskId());
+        com.lxwalnut.music.mobile.carwith.CarWithBridge.INSTANCE.setAppForeground(false);
         super.onPause();
     }
     @Override
@@ -84,6 +131,9 @@ public class MainActivity extends NavigationActivity {
         intent = normalizeSharedFileIntent(intent);
         super.onNewIntent(intent);
         setIntent(intent);
+        if (BuildConfig.CARWITH_ENABLED && BuildConfig.CARWITH_KUWO) {
+            com.lxwalnut.music.mobile.carwith.CarWithVoice.INSTANCE.handle(this, intent);
+        }
         forwardIntentToReactNative(intent);
     }
 

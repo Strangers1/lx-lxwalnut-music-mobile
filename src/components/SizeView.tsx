@@ -3,7 +3,7 @@ import { type LayoutChangeEvent, StyleSheet, View, StatusBar, Dimensions } from 
 import commonState from '@/store/common/state'
 import settingState from '@/store/setting/state'
 import { setStatusbarHeight } from '@/core/common'
-import { windowSizeTools, getWindowSize, HORIZONTAL_RATIO } from '@/utils/windowSizeTools'
+import { windowSizeTools, getWindowSize, HORIZONTAL_RATIO, hasExternalWindow } from '@/utils/windowSizeTools'
 
 const shouldKeepStatusbarHeight = () =>
   settingState.setting['common.alwaysKeepStatusbarHeight'] ||
@@ -62,6 +62,9 @@ export default memo(
     useEffect(() => {
       const subscription = Dimensions.addEventListener('change', () => {
         dimensionsChangedRef.current = true
+        // While projected onto CarWith the phone screen must not overwrite the
+        // car window size owned by windowSizeTools' ActiveWindowChanged feed.
+        if (hasExternalWindow()) return
         const screen = Dimensions.get('screen')
         const current = windowSizeTools.getSize()
         if (!screen.width || !screen.height || !current.width || !current.height) return

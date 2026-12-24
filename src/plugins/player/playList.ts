@@ -6,7 +6,7 @@ import { btoa } from 'react-native-quick-base64'
 // import { action as playerAction } from '@/store/modules/player'
 import settingState from '@/store/setting/state'
 import { webDAVLog } from '@/core/webdavMusic/logger'
-import { getPosition, getDuration } from './utils'
+import { getPosition, getDuration, updateCarWithLyrics } from './utils'
 
 const list: LX.Player.Track[] = []
 
@@ -212,6 +212,17 @@ const buildTracks = (
 
 const isTempTrack = (trackId: string) => /\/\/default$/.test(trackId)
 
+/**
+ * The native queue dies with its service; the JS mirror must die with it.
+ * Otherwise a rebound service reports index 0 while `list[0]` is still the
+ * previous song, and metadata/skip decisions use the wrong track.
+ */
+export const resetTrackList = () => {
+  list.length = 0
+  state.isPlaying = false
+  state.prevDuration = -1
+}
+
 export const getCurrentTrackId = async () => {
   const currentTrackIndex = await TrackPlayer.getCurrentTrack()
   return list[currentTrackIndex]?.id
@@ -306,9 +317,10 @@ const updateMetaInfo = async (mInfo: LX.Player.MusicInfo, lyric?: string) => {
   state.isPlaying = (await TrackPlayer.getState()) == State.Playing
   let artwork = mInfo.pic ?? prevArtwork
   if (mInfo.pic) prevArtwork = mInfo.pic
+  const isCarWithLyric = settingState.setting['player.isShowCarWithLyric'] === true
   let mainTitle: string
   let artistText: string
-  if (!state.isPlaying || lyric == null) {
+  if (!state.isPlaying || lyric == null || isCarWithLyric) {
     mainTitle = mInfo.name ?? 'Unknow'
     artistText = mInfo.singer ?? 'Unknow'
   } else {
@@ -335,6 +347,12 @@ const updateMetaInfo = async (mInfo: LX.Player.MusicInfo, lyric?: string) => {
     realSinger,
     realAlbum
   )
+
+  if (isCarWithLyric) {
+    // Keep the real song name on the car screen; the lyrics travel through
+    // the dedicated ucar.* MediaSession keys instead of the title.
+    void updateCarWithLyrics(lyric ?? null, mInfo.lrc ?? '')
+  }
 
   // Update home screen widgets (4x1 & 4x2)
   const widgetTitle = mInfo.name ?? 'LX-X Music'

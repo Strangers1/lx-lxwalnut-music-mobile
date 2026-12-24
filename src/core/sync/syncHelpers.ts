@@ -155,7 +155,7 @@ const restorePrivateFiles = async (files: LX.ConfigFile.BackupPrivateFile[]) => 
   }
 }
 
-const getCurrentListData = async (): Promise<LX.List.ListDataFull> => {
+export const getCurrentListData = async (): Promise<LX.List.ListDataFull> => {
   const defaultList = await getListMusics(listState.defaultList.id)
   const loveList = await getListMusics(listState.loveList.id)
   const tempList = await getListMusics(LIST_IDS.TEMP)
@@ -166,7 +166,7 @@ const getCurrentListData = async (): Promise<LX.List.ListDataFull> => {
   return { defaultList, loveList, userList, tempList }
 }
 
-const restoreListsSafely = (value: unknown) =>
+export const restoreListsSafely = (value: unknown) =>
   restoreListBackupSafely(value, getCurrentListData, overwriteListFull)
 
 export const getAllDataForSync = async (selection?: LX.ConfigFile.BackupSelection) => {

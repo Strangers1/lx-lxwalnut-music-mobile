@@ -100,11 +100,11 @@ const setPlayerMusicInfo = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
       'progress' in musicInfo
         ? {
             id: musicInfo.id,
-            pic: musicInfo.metadata.musicInfo.meta.picUrl,
+            pic: musicInfo.metadata.musicInfo.meta?.picUrl ?? null,
             name: musicInfo.metadata.musicInfo.name,
             alias: musicInfo.metadata.musicInfo.alias,
             singer: musicInfo.metadata.musicInfo.singer,
-            album: musicInfo.metadata.musicInfo.meta.albumName ?? '',
+            album: musicInfo.metadata.musicInfo.meta?.albumName ?? '',
             artists: musicInfo.metadata.musicInfo.artists,
             lrc: null,
             tlrc: null,
@@ -114,11 +114,11 @@ const setPlayerMusicInfo = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
           }
         : {
             id: musicInfo.id,
-            pic: musicInfo.meta.picUrl,
+            pic: musicInfo.meta?.picUrl ?? null,
             name: musicInfo.name,
             alias: musicInfo.alias,
             singer: musicInfo.singer,
-            album: musicInfo.meta.albumName ?? '',
+            album: musicInfo.meta?.albumName ?? '',
             artists: onlineMusicInfo.artists,
             lrc: null,
             tlrc: null,

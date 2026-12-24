@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -26,9 +28,256 @@
       android:icon="@mipmap/ic_launcher"
       android:roundIcon="@mipmap/ic_launcher_round"
       android:allowBackup="false"
+      android:resizeableActivity="true"
       android:theme="@style/AppTheme"
       tools:targetApi="n">
       <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+      <!-- CarWith availability probe + qqmusicactive:// voice entry. Invisible,
+           and disabled in normal builds by manifest placeholder. -->
+      <activity
+        android:name=".carwith.CarWithEntryActivity"
+        android:enabled="${carwithEnabled}"
+        android:exported="true"
+        android:excludeFromRecents="true"
+        android:launchMode="singleInstance"
+        android:taskAffinity=""
+        android:theme="@android:style/Theme.Translucent.NoTitleBar">
+        <intent-filter>
+          <action android:name="com.ucar.intent.action.UCAR" />
+          <category android:name="com.ucar.intent.category.UCAR" />
+        </intent-filter>
+        <intent-filter>
+          <action android:name="android.intent.action.VIEW" />
+          <category android:name="android.intent.category.DEFAULT" />
+          <category android:name="android.intent.category.BROWSABLE" />
+          <data android:scheme="qqmusicactive" />
+          <!-- Voice launchers also use QQ's public schemes. -->
+          <data android:scheme="qqmusic" />
+          <data android:scheme="musictv" />
+          <!-- Kuwo projection: accept the phone app's public links so a voice
+               launcher that still targets Kuwo reaches the same handler. -->
+          <data android:scheme="kuwo" />
+          <data android:scheme="kwmusic" />
+          <data android:scheme="com.kuwo.kwmusic.kwmusicForKwsing" />
+        </intent-filter>
+        <intent-filter>
+          <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+          <action android:name="android.intent.action.MEDIA_SEARCH" />
+          <action android:name="android.intent.action.SEARCH" />
+          <action android:name="android.intent.action.MUSIC_PLAYER" />
+          <category android:name="android.intent.category.DEFAULT" />
+        </intent-filter>
+      </activity>
+      <!-- Xiaomi's voice assistant / launchers target QQ entry classes by name.
+           Aliases map those components onto the invisible voice entry. They are
+           reachable only by explicit component (exported), NOT by implicit
+           qqmusic:// VIEW intents: four components with the same filter made
+           MIUI show a four-item "打开方式" chooser every time XiaoAi opened
+           the music app. Only CarWithEntryActivity advertises the scheme. -->
+      <activity-alias
+        android:name="com.tencent.qqmusic.third.DispacherActivityForThird"
+        android:enabled="${carwithQQEnabled}"
+        android:exported="true"
+        android:targetActivity=".carwith.CarWithEntryActivity"
+        android:excludeFromRecents="true"
+        android:taskAffinity=""
+        android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+      <activity-alias
+        android:name="com.tencent.qqmusic.activity.AppStarterActivity"
+        android:enabled="${carwithQQEnabled}"
+        android:exported="true"
+        android:targetActivity=".carwith.CarWithEntryActivity"
+        android:excludeFromRecents="true"
+        android:taskAffinity=""
+        android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+      <activity-alias
+        android:name="com.tencent.qqmusic.activity.SearchActivity"
+        android:enabled="${carwithQQEnabled}"
+        android:exported="true"
+        android:targetActivity=".carwith.CarWithEntryActivity"
+        android:excludeFromRecents="true"
+        android:taskAffinity=""
+        android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+      <!-- Kuwo projection: CarWith launches the phone app's own entry class. The
+           alias maps it onto the real UI with no extra launcher icon (no
+           intent-filter on purpose), so an explicit component launch works. -->
+      <activity-alias
+        android:name="cn.kuwo.player.activities.MainActivity"
+        android:enabled="${carwithKuwoEnabled}"
+        android:exported="true"
+        android:targetActivity=".MainActivity"
+        android:excludeFromRecents="false"
+        android:taskAffinity="" />
+      <!-- The real Kuwo phone app starts through cn.kuwo.player.activities
+           .EntryActivity (its launcher/entry class). Voice assistants and
+           CarWith address that component by name, so map it onto the invisible
+           entry: a keyword is played headlessly, a plain launch opens the UI.
+
+           v26.12.06h: the real cn.kuwo.player 12.2.2.4 manifest answers the
+           phone-side music-box protocol on this *activity* as well (its launcher
+           filter lists cn.kuwo.kwmusicauto.action.STARTAPP / SEARCH_MUSIC /
+           PLAY_MUSIC / PREFETCH_MUSIC / PLAY_INSERT_MUSIC / PLAY_ALL_MUSIC next
+           to android.intent.action.MAIN), and its Kuwo URL schemes (kwmusic,
+           kwapp, kwflow, kwurl, kwsdk, kwnavi, kwpaymusic, kwunionlogin,
+           jxmboxapp) are declared on the same entry activity. Ours had those
+           actions on the Service only, so an implicit activity intent for them
+           matched no component at all and the tap died silently. Declare the
+           same surface here - on a kuwo-only alias, so the qq flavour keeps its
+           v26.12.06c manifest untouched. android.intent.category.LAUNCHER is
+           left out on purpose: the alias must not add a second launcher icon.
+           Every kuwo scheme stays on exactly one component (kuwo / kwmusic /
+           com.kuwo.kwmusic.kwmusicForKwsing belong to CarWithEntryActivity) so
+           MIUI never shows a "打开方式" chooser. -->
+      <activity-alias
+        android:name="cn.kuwo.player.activities.EntryActivity"
+        android:enabled="${carwithKuwoEnabled}"
+        android:exported="true"
+        android:targetActivity=".carwith.CarWithEntryActivity"
+        android:excludeFromRecents="true"
+        android:taskAffinity=""
+        android:theme="@android:style/Theme.Translucent.NoTitleBar">
+        <intent-filter>
+          <action android:name="cn.kuwo.kwmusicauto.action.STARTAPP" />
+          <action android:name="cn.kuwo.kwmusicauto.action.SEARCH_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PREFETCH_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_INSERT_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_ALL_MUSIC" />
+          <action android:name="android.intent.action.MAIN" />
+          <category android:name="android.intent.category.DEFAULT" />
+        </intent-filter>
+        <intent-filter>
+          <action android:name="android.intent.action.VIEW" />
+          <category android:name="android.intent.category.DEFAULT" />
+          <category android:name="android.intent.category.BROWSABLE" />
+          <data android:scheme="kuwomusic" />
+          <data android:scheme="kwapp" />
+          <data android:scheme="kwflow" />
+          <data android:scheme="kwurl" />
+          <data android:scheme="kwsdk" />
+          <data android:scheme="kwnavi" />
+          <data android:scheme="kwpaymusic" />
+          <data android:scheme="kwunionlogin" />
+          <data android:scheme="jxmboxapp" />
+        </intent-filter>
+      </activity-alias>
+      <!-- Kuwo's own car hook (HAP_BIND). Present for launchers/firmware that
+           still send the phone app's car bind broadcast; it only warms the
+           process, display monitor and keep-alive. -->
+      <receiver
+        android:name="cn.kuwo.mod.car.HapBindReceiver"
+        android:enabled="${carwithKuwoEnabled}"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="HAP_BIND" />
+          <action android:name="cn.kuwo.mod.car.HAP_BIND" />
+        </intent-filter>
+      </receiver>
+      <!-- Legacy voice/launcher broadcast control channel; works cold because a
+           manifest receiver starts the process. -->
+      <receiver
+        android:name=".carwith.VoiceCommandReceiver"
+        android:enabled="${carwithEnabled}"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="com.android.music.musicservicecommand" />
+          <action android:name="com.tencent.qqmusic.musicservicecommand" />
+          <action android:name="cn.kuwo.player.imcs.action.MUSIC_CONTROL" />
+          <!-- A few assistants broadcast the standard search actions instead
+               of using a MediaSession; catch them cold here too. -->
+          <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+          <action android:name="android.intent.action.MEDIA_SEARCH" />
+          <action android:name="com.android.music.musicservicecommand.play" />
+          <action android:name="com.android.music.musicservicecommand.pause" />
+          <action android:name="com.android.music.musicservicecommand.togglepause" />
+          <action android:name="com.android.music.musicservicecommand.stop" />
+          <action android:name="com.android.music.musicservicecommand.next" />
+          <action android:name="com.android.music.musicservicecommand.previous" />
+        </intent-filter>
+      </receiver>
+      <!-- RNTP's MusicService relays cold media-button presses here; turns a
+           headset/Bluetooth key after the idle exit into a headless play. -->
+      <receiver
+        android:name=".carwith.CarWithMediaButtonReceiver"
+        android:enabled="${carwithEnabled}"
+        android:exported="false">
+        <intent-filter>
+          <action android:name="com.lxwalnut.music.mobile.MEDIA_BUTTON_COLD" />
+        </intent-filter>
+      </receiver>
+      <!-- Same-process log relay for the RNTP fork (session warm state). -->
+      <receiver
+        android:name=".carwith.CarWithLogReceiver"
+        android:enabled="${carwithEnabled}"
+        android:exported="false">
+        <intent-filter>
+          <action android:name="com.lxwalnut.music.mobile.carwith.LOG" />
+        </intent-filter>
+      </receiver>
+      <!-- Standard browse/search entry for car voice stacks. Exposes the RNTP
+           session token and forwards onSearch to the headless voice queue. -->
+      <service
+        android:name=".carwith.CarWithMediaBrowserService"
+        android:enabled="${carwithEnabled}"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="android.media.browse.MediaBrowserService" />
+        </intent-filter>
+      </service>
+      <!-- Kuwo's private "music box" endpoint. XiaoAi's car music plugin
+           (VA_KwMusicPlayerV2 / KWCommonAPI) does not use MediaSession for
+           Kuwo: it starts/binds cn.kuwo.player/cn.kuwo.service.remote
+           .ProviderService with action cn.kuwo.kwmusicauto.action.STARTAPP and
+           drives it through IAutoSdkAidlInterface. Without this component the
+           plugin logs "binding music box failed" and the request times out.
+           Runs in the main process so voice commands reach the same headless
+           JS runtime / player as the rest of the car integration. -->
+      <service
+        android:name="cn.kuwo.service.remote.ProviderService"
+        android:enabled="${carwithKuwoEnabled}"
+        android:exported="true"
+        android:stopWithTask="false">
+        <intent-filter android:priority="1000">
+          <action android:name="cn.kuwo.kwmusicauto.action.STARTAPP" />
+          <action android:name="cn.kuwo.kwmusicauto.action.SEARCH_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PREFETCH_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_INSERT_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_ALL_MUSIC" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_COMMON_MUSIC_LIST" />
+          <action android:name="cn.kuwo.kwmusicauto.action.PLAY_RADIO" />
+          <action android:name="cn.kuwo.kwmusicauto.action.MEDIA_BUTTON" />
+          <action android:name="cn.kuwo.kwmusicauto.action.SETTING" />
+        </intent-filter>
+      </service>
+      <!-- CarWith binds with Intent("com.tencent.qqmusic.third.api.QQMusicApiService")
+           .setPackage("com.tencent.qqmusic"). Package name is part of the match. -->
+      <service
+        android:name=".carwith.QQApiService"
+        android:enabled="${carwithQQEnabled}"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="com.tencent.qqmusic.third.api.QQMusicApiService" />
+        </intent-filter>
+      </service>
+      <service
+        android:name=".carwith.KeepAliveService"
+        android:enabled="${carwithEnabled}"
+        android:exported="false"
+        android:foregroundServiceType="specialUse">
+        <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Keeps the app process alive so the in-car media page can bind to the car media bridge service." />
+      </service>
+      <service
+        android:name=".carwith.CarWithHeadlessService"
+        android:enabled="${carwithEnabled}"
+        android:exported="false"
+        android:foregroundServiceType="specialUse">
+        <property
+          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Boots the music runtime in the background when the car media page asks for a playlist or a song, so playback can start without opening the phone UI." />
+      </service>
       <activity
         android:name=".MainActivity"
         android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"

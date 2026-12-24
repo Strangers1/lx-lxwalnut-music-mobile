@@ -70,6 +70,21 @@ type GetOnlineMusicUrlParams = {
   isPreload?: boolean
 }
 
+const QUALITY_DETAIL_WAIT_MS = 8000
+const waitQualityDetail = async <T>(task: Promise<T | null | undefined>): Promise<T | null> => {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    return await Promise.race([
+      task.catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), QUALITY_DETAIL_WAIT_MS)
+      }),
+    ]) as T | null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 const getMusicUrlInner = async ({
   musicInfo,
   quality,
@@ -132,7 +147,7 @@ const getMusicUrlInner = async ({
     }
 
     if (preferredQualityIndex < maxAvailableQualityIndex) {
-      const detailed = await fetchAndApplyDetailedQuality(currentMusicInfo, 0, silent)
+      const detailed = await waitQualityDetail(fetchAndApplyDetailedQuality(currentMusicInfo, 0, silent))
       if (detailed && detailed.meta._full) {
         currentMusicInfo = detailed
       }
@@ -155,7 +170,7 @@ const getMusicUrlInner = async ({
     }
 
     if (preferredQualityIndex < maxAvailableQualityIndex) {
-      const detailed = await fetchAndApplyTxDetailedQuality(currentMusicInfo, 0, silent)
+      const detailed = await waitQualityDetail(fetchAndApplyTxDetailedQuality(currentMusicInfo, 0, silent))
       if (detailed && detailed.meta._full) {
         currentMusicInfo = detailed
       }
@@ -178,7 +193,7 @@ const getMusicUrlInner = async ({
     }
 
     if (preferredQualityIndex < maxAvailableQualityIndex) {
-      const detailed = await fetchAndApplyKgDetailedQuality(currentMusicInfo, 0, silent)
+      const detailed = await waitQualityDetail(fetchAndApplyKgDetailedQuality(currentMusicInfo, 0, silent))
       if (detailed && detailed.meta._full) {
         currentMusicInfo = detailed
       }

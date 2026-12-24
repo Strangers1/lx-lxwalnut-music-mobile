@@ -15,6 +15,7 @@ import { type ImageSourcePropType } from 'react-native'
 import { createThemeColors } from './utils'
 import { createZip, parseZip, uint8ToBase64, base64ToUint8 } from './zipUtils'
 import { resolveLocalFontPath } from '@/core/theme/font'
+import { sunState } from '@/utils/sunState'
 
 const fixThemeColorFormat = (theme: LX.Theme): LX.Theme => {
   try {
@@ -738,9 +739,17 @@ export const buildActiveThemeColors = (theme: LX.Theme): LX.ActiveTheme => {
 export const getTheme = async () => {
   // fs.promises.readdir()
   const shouldUseDarkColors = themeState.shouldUseDarkColors
-  const isDarkTheme = settingState.setting['common.isAutoTheme']
-    ? shouldUseDarkColors
-    : settingState.setting['common.isDarkTheme']
+  /*
+    CarWith theme-follow (Kuwo) is an additional dark source OR-ed on top of the
+    user's choice: a connected car reporting dark (or local night) darkens the
+    theme, but never forces a system-dark theme back to light. sunState stays
+    false in every other build, so this is a no-op there.
+  */
+  const isDarkTheme =
+    (settingState.setting['common.isAutoTheme']
+      ? shouldUseDarkColors
+      : settingState.setting['common.isDarkTheme']) ||
+    (sunState.enabled && sunState.night)
 
   const userThemeId = settingState.setting['theme.id']
   let themeId = userThemeId

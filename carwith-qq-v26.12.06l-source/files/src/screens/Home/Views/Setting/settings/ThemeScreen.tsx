@@ -1,0 +1,42 @@
+import { memo, useContext } from 'react'
+import Section, { SectionFlatContext } from '../components/Section'
+import { useI18n } from '@/lang/i18n'
+import Theme from './Theme/Theme'
+import IsAutoTheme from './Theme/IsAutoTheme'
+import IsDarkTheme from './Theme/IsDarkTheme'
+import IsDynamicBg from './Theme/IsDynamicBg'
+import IsDynamicBgGlobal from './Theme/IsDynamicBgGlobal'
+import IsLandscapeStretch from './Theme/IsLandscapeStretch'
+import IsFontShadow from './Theme/IsFontShadow'
+import CustomBg from './Theme/CustomBg'
+import BottomPlayerOpacity from './Theme/BottomPlayerOpacity'
+import BottomPlayerRadius from './Theme/BottomPlayerRadius'
+import FollowCarWithTheme from './Theme/FollowCarWithTheme'
+import FollowSunTheme from './Theme/FollowSunTheme'
+import HideNavigationBar from './Basic/HideNavigationBar'
+import { isCarWithKuwo } from '@/utils/nativeModules/carWith'
+
+const isKuwo = isCarWithKuwo()
+
+export default memo(() => {
+  const t = useI18n()
+  const isFlatPage = useContext(SectionFlatContext)
+
+  return (
+    <Section title={t('setting_theme')} showTitle={!isFlatPage}>
+      <Theme />
+      <HideNavigationBar />
+      <IsDarkTheme />
+      <IsFontShadow />
+      <IsLandscapeStretch />
+      <IsDynamicBg />
+      <IsDynamicBgGlobal />
+      <IsAutoTheme />
+      {isKuwo ? <FollowCarWithTheme /> : null}
+      {isKuwo ? <FollowSunTheme /> : null}
+      <CustomBg />
+      <BottomPlayerOpacity />
+      <BottomPlayerRadius />
+    </Section>
+  )
+})

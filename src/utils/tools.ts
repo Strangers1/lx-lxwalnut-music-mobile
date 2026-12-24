@@ -293,7 +293,21 @@ export const clipboardWriteText = (str: string) => {
   Clipboard.setString(str)
 }
 
+/**
+ * True while JS runs without an Activity (CarWith headless boot). Alerts cannot
+ * be shown or answered there, so anything that resolves only through a dialog
+ * button must be skipped instead of blocking the caller.
+ */
+export const isHeadlessRuntime = (): boolean => {
+  try {
+    return (global as any)?.lx?.carwithHeadless === true
+  } catch {
+    return false
+  }
+}
+
 export const checkNotificationPermission = async () => {
+  if (isHeadlessRuntime()) return
   const isHide = await getData(storageDataPrefix.notificationTipEnable)
   if (isHide != null) return
   const enabled = await isNotificationsEnabled()
@@ -335,6 +349,7 @@ export const checkNotificationPermission = async () => {
 }
 
 export const checkIgnoringBatteryOptimization = async () => {
+  if (isHeadlessRuntime()) return
   const isHide = await getData(storageDataPrefix.ignoringBatteryOptimizationTipEnable)
   if (isHide != null) return
   const enabled = await isIgnoringBatteryOptimization()

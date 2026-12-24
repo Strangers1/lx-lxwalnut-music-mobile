@@ -283,10 +283,20 @@ export const overwriteUserApis = async (data: {
     (key) => key.startsWith(storageDataPrefix.userApi) && key !== storageDataPrefix.userApi
   )
   const newScriptIds = new Set(Object.keys(data.scripts ?? {}))
-  const keysToRemove = oldScriptKeys.filter((key) => {
-    const scriptId = key.substring(storageDataPrefix.userApi.length)
-    return !newScriptIds.has(scriptId)
-  })
+  const removedIds = oldScriptKeys
+    .map((key) => key.substring(storageDataPrefix.userApi.length))
+    .filter((scriptId) => !newScriptIds.has(scriptId))
+  // 先读取旧脚本，只重载内容发生变化的音源，避免同步时销毁全部插件导致正在播放/刷新中的页面中断或空白
+  const oldScripts = new Map<string, string>()
+  for (const scriptId of newScriptIds) {
+    if (!oldScriptKeys.includes(`${storageDataPrefix.userApi}${scriptId}`)) continue
+    const oldScript = await getUserApiScript(scriptId)
+    if (typeof oldScript === 'string') oldScripts.set(scriptId, oldScript)
+  }
+  const changedIds = Object.entries(data.scripts ?? {})
+    .filter(([id, script]) => oldScripts.get(id) !== script || !runtimes.has(id))
+    .map(([id]) => id)
+  const keysToRemove = removedIds.map((id) => `${storageDataPrefix.userApi}${id}`)
   if (keysToRemove.length) await removeDataMultiple(keysToRemove)
 
   const saveTasks: Array<[string, unknown]> = [[storageDataPrefix.userApi, data.list]]
@@ -295,9 +305,15 @@ export const overwriteUserApis = async (data: {
   }
   await saveDataMultiple(saveTasks)
   replaceUserApiListCache(data.list)
-  destroyUserApi()
+  const removedSet = new Set(removedIds)
+  const changedSet = new Set(changedIds)
+  for (const id of removedIds) destroyUserApi(id)
+  for (const id of changedIds) {
+    if (removedSet.has(id)) continue
+    destroyUserApi(id)
+  }
   action.setUserApiList(data.list)
-  await Promise.allSettled(data.list.map((api) => setUserApi(api.id)))
+  await Promise.allSettled(Array.from(changedSet).map((id) => setUserApi(id)))
   reconcileApiSourceSettings(data.list)
   global.app_event.webdavSyncChanged('settings')
 }

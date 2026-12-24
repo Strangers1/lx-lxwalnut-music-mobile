@@ -1,5 +1,6 @@
 import TrackPlayer, { Capability, Event, RepeatMode, State } from 'react-native-track-player'
 import BackgroundTimer from 'react-native-background-timer'
+import { NativeModules } from 'react-native'
 import { playMusic as handlePlayMusic } from './playList'
 import {
   existsFile,
@@ -9,6 +10,8 @@ import {
 } from '@/utils/fs'
 import { toast } from '@/utils/tools'
 import settingState from '@/store/setting/state'
+import { isCarWithKuwo, isCarWithBuild, carWithLog } from '@/utils/nativeModules/carWith'
+import { toPlainTimedLyric } from '../lyricWord'
 
 export { useBufferProgress } from './hook'
 
@@ -103,6 +106,110 @@ export const updateNowPlayingTitles = async (
   return TrackPlayer.updateNowPlayingTitles(duration, title, artist, album)
 }
 
+type NativeTrackPlayerLyricModule = {
+  updateNowPlayingLyrics?: (line: string | null, whole: string | null) => Promise<void>
+  updateCarWithPlayMode?: (mode: number) => Promise<void>
+  updateCarWithCollectState?: (favorite: boolean) => Promise<void>
+}
+
+/*
+  CarWith's lyric page parses the whole LRC itself and only understands the
+  canonical [mm:ss.SSS] stamp. LRCs that write the fraction with fewer digits
+  (e.g. QQ's credit lines "[00:00.0]作词: …") are not recognized as timed
+  lines, so the car printed the stamp verbatim for those lines. Rewriting every
+  stamp to [mm:ss.SSS] before the text leaves the app fixes that without
+  touching what the phone UI shows.
+*/
+const CARWITH_LYRIC_TAG_RE = /\[(\d{1,3})(?::(\d{1,2}))?(?::(\d{1,3}))?(?:[.:](\d{1,4}))?\]/g
+
+const padMilliseconds = (fraction: string | undefined): string =>
+  `${fraction ?? ''}000`.slice(0, 3)
+
+export const canonicalizeCarWithLyric = (lyric?: string | null): string | null => {
+  if (lyric == null) return null
+  if (!lyric.includes('[')) return lyric
+  return lyric.replace(CARWITH_LYRIC_TAG_RE, (tag, first, second, third, fraction) => {
+    if (second == null) return tag
+    const minutes = String(first).padStart(2, '0')
+    const seconds = String(second).padStart(2, '0')
+    if (third != null && fraction != null) {
+      // [hh:mm:ss.f] — a real hour stamp, keep it.
+      return `[${minutes}:${seconds}:${String(third).padStart(2, '0')}.${padMilliseconds(fraction)}]`
+    }
+    if (third != null) {
+      // [mm:ss:cc] — colons used as the fraction separator.
+      return `[${minutes}:${seconds}.${padMilliseconds(third)}]`
+    }
+    return `[${minutes}:${seconds}.${padMilliseconds(fraction)}]`
+  })
+}
+
+/*
+  Two more stamp shapes reach the car through the lyric source, not the build
+  flavour - both CarWith flavours read the same LX-X Music lyric data:
+  - word-sync (AMLYRC/YRC/QRC) timing, e.g. "[12250,2820](12250,1290,0)Start".
+    Those lines mirror a plain timed line the phone already shows, so they are
+    dropped when they repeat it and flattened when they do not.
+  - credit lines whose fraction went negative: "[00:-1.0]作词: …",
+    "[00:00.-750]作曲: …". Neither the timestamps nor the "(start,duration)"
+    markers mean anything to the car, so flatten them before sending.
+  Gated by isCarWithBuild(): a plain (non-CarWith) app keeps the 06a path only.
+  v26.12.06l: the gate used to be isCarWithKuwo(), which left the QQ flavour
+  with the raw markers for the very same songs.
+*/
+const normalizeCarWithLyric = (lyric: string | null, tag: string): string | null => {
+  if (lyric == null) return null
+  if (!isCarWithBuild()) return canonicalizeCarWithLyric(lyric)
+  const flattened = toPlainTimedLyric(lyric)
+  const out = canonicalizeCarWithLyric(flattened ?? lyric) ?? lyric
+  // Only the whole-LRC update is worth a log line; per-line updates repeat.
+  if (out !== lyric && tag == 'whole') {
+    carWithLog(
+      'lyric',
+      `word_lyric_flattened ${flattened != null} flavour=${
+        isCarWithKuwo() ? 'kuwo' : 'qq'
+      } lines=${lyric.split('\n').length}/${out.split('\n').length} len=${out.length}`
+    )
+  }
+  return out
+}
+
+/**
+ * CarWith (Xiaomi in-car display) lyric metadata.
+ * line/whole: undefined or null keeps the previous value, '' clears it.
+ */
+export const updateCarWithLyrics = async (
+  line?: string | null,
+  whole?: string | null
+): Promise<void> => {
+  const module = NativeModules.TrackPlayerModule as NativeTrackPlayerLyricModule | undefined
+  if (!module?.updateNowPlayingLyrics) return
+  await module.updateNowPlayingLyrics(
+    normalizeCarWithLyric(line ?? null, 'line'),
+    normalizeCarWithLyric(whole ?? null, 'whole')
+  )
+}
+
+/**
+ * CarWith card play-mode metadata (0 random / 1 single / 2 list).
+ * Without this key CarWith disables (grays out) its play-mode button.
+ */
+export const updateCarWithPlayMode = async (mode: number): Promise<void> => {
+  const module = NativeModules.TrackPlayerModule as NativeTrackPlayerLyricModule | undefined
+  if (!module?.updateCarWithPlayMode) return
+  await module.updateCarWithPlayMode(mode)
+}
+
+/**
+ * CarWith card favorite-state metadata. Without this key CarWith disables
+ * (grays out) its heart button.
+ */
+export const updateCarWithCollectState = async (favorite: boolean): Promise<void> => {
+  const module = NativeModules.TrackPlayerModule as NativeTrackPlayerLyricModule | undefined
+  if (!module?.updateCarWithCollectState) return
+  await module.updateCarWithCollectState(favorite)
+}
+
 export const resetPlay = async () => Promise.all([setPause(), setCurrentTime(0)])
 
 export const isCached = async (url: string) => TrackPlayer.isCached(url)
@@ -191,6 +298,10 @@ export const updateOptions = async (
       Capability.SkipToPrevious,
       Capability.SkipToNext,
       Capability.JumpBackward,
+      // Advertised to voice assistants (XiaoAi) through PlaybackState actions:
+      // without these the session looks unable to handle "play <song>" requests.
+      Capability.PlayFromSearch,
+      Capability.PlayFromId,
     ],
 
     notificationCapabilities: [

@@ -32,6 +32,10 @@ const getUpdateAlertSignature = (apiId: string, update: UpdateInfoParams) =>
 
 const requestId = () => `request__${Math.random().toString().substring(2)}`
 
+// 自定义音源（尤其自动聚合音源）解析母带时会在内部按顺序尝试多个源，耗时可能超过 20 秒；
+// 过短的超时会把仍在正常解析的请求误判为失败，随后回退到低音质。
+const MUSIC_URL_REQUEST_TIMEOUT_MS = 45_000
+
 const showUpdateAlert = (apiId: string, { name, log: updateLog, updateUrl }: UpdateInfoParams) => {
   if (!name && !updateLog) return
   const message =
@@ -103,7 +107,8 @@ export default async (setting: LX.AppSetting) => {
 
   const sendUserApiRequest = (
     apiId: string,
-    data: LX.UserApi.UserApiRequestParams
+    data: LX.UserApi.UserApiRequestParams,
+    timeoutMs = 20_000
   ): Promise<ResponseParams['result']> => {
     return new Promise<ResponseParams['result']>((resolve, reject) => {
       userApiRequestMap.set(data.requestKey, {
@@ -114,7 +119,7 @@ export default async (setting: LX.AppSetting) => {
           if (!target) return
           userApiRequestMap.delete(data.requestKey)
           target.reject(new Error('request timeout'))
-        }, 20_000),
+        }, timeoutMs),
       })
       sendAction(apiId, 'request', data)
     })
@@ -140,10 +145,14 @@ export default async (setting: LX.AppSetting) => {
         const requestKey = requestId()
         return {
           canceleFn() {},
-          promise: sendUserApiRequest(apiId, {
-            requestKey,
-            data: { source, action: 'musicUrl', info: { type: quality, musicInfo: songInfo } },
-          }).then((response: unknown) => {
+          promise: sendUserApiRequest(
+            apiId,
+            {
+              requestKey,
+              data: { source, action: 'musicUrl', info: { type: quality, musicInfo: songInfo } },
+            },
+            MUSIC_URL_REQUEST_TIMEOUT_MS
+          ).then((response: unknown) => {
             if (!response || typeof response !== 'object' || !('data' in response)) {
               throw new Error('invalid plugin response')
             }

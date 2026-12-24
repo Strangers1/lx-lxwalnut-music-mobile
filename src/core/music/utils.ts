@@ -494,6 +494,25 @@ export const resetQualitySelectionDedup = () => {
   lastLoggedQualitySelection = ''
 }
 
+const canonicalQuality = (quality: LX.Quality): LX.Quality =>
+  (quality as string) === 'flac24bit' ? 'hires' : quality
+
+const isQualitySupportedByCurrentApi = (
+  source: LX.OnlineSource,
+  quality: LX.Quality
+): boolean => {
+  const supported = global.lx.qualityList?.[source]
+  if (!Array.isArray(supported) || !supported.length) return true
+  const targetRank = QUALITY_RANK.indexOf(canonicalQuality(quality))
+  if (targetRank < 0) return false
+  // 与桌面端一致：音源声明了不低于目标档位的音质（例如只声明 master）时，允许请求该目标档位，
+  // 插件内部会自行按能力逐级降级；hires 与 flac24bit 视为同一档位。
+  return supported.some((item) => {
+    const rank = QUALITY_RANK.indexOf(canonicalQuality(item))
+    return rank >= 0 && rank <= targetRank
+  })
+}
+
 export const getPlayQuality = (
   preferredQuality: LX.Quality,
   musicInfo: LX.Music.MusicInfoOnline,
@@ -508,7 +527,12 @@ export const getPlayQuality = (
   const searchIndex = startIndex === -1 ? 0 : startIndex
   for (let i = searchIndex; i < QUALITY_RANK.length; i++) {
     const quality = QUALITY_RANK[i]
-    if (availableQualities[quality]) {
+    const alias = (quality as string) === 'hires' ? 'flac24bit' : undefined
+    const hasQuality = !!(
+      availableQualities[quality] ||
+      (alias && (availableQualities as Record<string, unknown>)[alias])
+    )
+    if (hasQuality && isQualitySupportedByCurrentApi(musicInfo.source, quality)) {
       if (!silent && getLogFilter('player_quality')) {
         const msg = `preferred=${preferredQuality} -> actual=${quality}`
         if (msg !== lastLoggedQualitySelection) {
@@ -676,7 +700,13 @@ export const getOnlineOtherSourceMusicUrl = async ({
       })
   }
 
-  const availableQualities = Object.keys(musicInfo.meta._qualitys ?? {}) as LX.Quality[]
+  const availableQualities = Array.from(
+    new Set(
+      Object.keys(musicInfo.meta._qualitys ?? {}).map((quality) =>
+        quality === 'flac24bit' ? 'hires' : quality
+      )
+    )
+  ) as LX.Quality[]
   const sortedQualities = availableQualities
     .filter((q) => QUALITY_RANK.includes(q))
     .sort((a, b) => QUALITY_RANK.indexOf(a) - QUALITY_RANK.indexOf(b))
@@ -852,9 +882,19 @@ export const tryUserDefinedSourceToggle = async ({
 }
 
 const MAIN_PROCESS_TIMEOUT_DEFAULT_SEC = 8
+const USER_API_MUSIC_URL_MIN_TIMEOUT_MS = 47_000
 const getMainProcessTimeoutMs = (): number => {
   const sec = parseInt(String(settingState.setting['player.mainProcessTimeout'] ?? ''), 10)
   return Number.isFinite(sec) && sec > 0 ? sec * 1000 : MAIN_PROCESS_TIMEOUT_DEFAULT_SEC * 1000
+}
+export const getMusicUrlTimeoutMs = (source?: LX.Source): number => {
+  const configured = getMainProcessTimeoutMs()
+  if (!source || source === 'local') return configured
+  const apiId = getConfiguredUserApiId(source as LX.OnlineSource)
+  // 自定义音源（尤其是自动聚合音源）解析高音质/母带时内部会依次尝试多个提供商，
+  // 不能按内置音源的 8 秒超时直接截断，否则会被误判失败并回退到 128k。
+  if (/^user_api/.test(apiId)) return Math.max(configured, USER_API_MUSIC_URL_MIN_TIMEOUT_MS)
+  return configured
 }
 const withMainProcessTimeout = <T>(task: Promise<T>, ms: number): Promise<T> =>
   new Promise<T>((resolve, reject) => {
@@ -1051,7 +1091,7 @@ const handleGetOnlineMusicUrlInner = async ({
       isQualityFallback?: boolean
       ekey?: string
       format?: string
-    }>(reqPromise, getMainProcessTimeoutMs()).then(async (result) => {
+    }>(reqPromise, getMusicUrlTimeoutMs(musicInfo.source)).then(async (result) => {
       if (!result.url || result.url.length < 10) {
         return result
       }
@@ -1065,7 +1105,13 @@ const handleGetOnlineMusicUrlInner = async ({
     })
   }
 
-  const availableQualities = Object.keys(musicInfo.meta._qualitys ?? {}) as LX.Quality[]
+  const availableQualities = Array.from(
+    new Set(
+      Object.keys(musicInfo.meta._qualitys ?? {}).map((quality) =>
+        quality === 'flac24bit' ? 'hires' : quality
+      )
+    )
+  ) as LX.Quality[]
   const sortedQualities = availableQualities
     .filter((q) => QUALITY_RANK.includes(q))
     .sort((a, b) => QUALITY_RANK.indexOf(a) - QUALITY_RANK.indexOf(b))

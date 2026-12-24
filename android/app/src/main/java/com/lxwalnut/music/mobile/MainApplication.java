@@ -10,6 +10,7 @@ import com.reactnativenavigation.react.NavigationReactNativeHost;
 import java.util.List;
 
 import com.lxwalnut.music.mobile.cache.CachePackage;
+import com.lxwalnut.music.mobile.carwith.CarWithPackage;
 import com.lxwalnut.music.mobile.crypto.CryptoPackage;
 import com.lxwalnut.music.mobile.lyric.LyricPackage;
 import com.lxwalnut.music.mobile.mediaStore.MediaStorePackage;
@@ -55,6 +56,7 @@ public class MainApplication extends NavigationApplication {
           packages.add(new FontPackage());
           packages.add(new BlurBackdropPackage());
           packages.add(new LiquidGlassPackage());
+          packages.add(new CarWithPackage());
           return packages;
         }
 

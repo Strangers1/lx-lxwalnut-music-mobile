@@ -8,6 +8,7 @@ import {
   setStop,
   setVolume,
   initTrackInfo,
+  resetTrackList,
 } from '@/plugins/player'
 import { setStatusText } from '@/core/player/playStatus'
 import playerState from '@/store/player/state'
@@ -24,6 +25,7 @@ import {
   getOtherSource,
   getPlayQuality,
   getPreferredQuality,
+  getMusicUrlTimeoutMs,
   QUALITY_RANK,
   resetQualitySelectionDedup,
   hasVisibleTimedLyric,
@@ -49,6 +51,7 @@ import { isCached } from '@/plugins/player/utils'
 import { preloadLog } from '@/utils/log'
 
 import BackgroundTimer from 'react-native-background-timer'
+import { NativeModules } from 'react-native'
 import { checkIgnoringBatteryOptimization, checkNotificationPermission } from '@/utils/tools'
 type RelayTarget = LX.OnlineSource | 'none'
 
@@ -60,6 +63,7 @@ export const getPlayIntent = () => playIntent
 
 let lastResolvedUrl = ''
 let lastResolvedMusicId = ''
+let lastResolvedQuality = ''
 
 const RELAY_SOURCE_LABELS: Record<LX.OnlineSource, string> = {
   kw: '酷我',
@@ -282,13 +286,14 @@ const createDelayNextTimeout = (delay: number) => {
 }
 const { addDelayNextTimeout, clearDelayNextTimeout } = createDelayNextTimeout(5000)
 const { addDelayNextTimeout: addLoadTimeout, clearDelayNextTimeout: clearLoadTimeout } =
-  createDelayNextTimeout(30000)
+  createDelayNextTimeout(65000)
 
 type MusicPlayUrlResult = FailureStrategyResult
 
 const SAME_SOURCE_RETRY_MAX = 2
 const SAME_SOURCE_RETRY_TIMEOUT_DEFAULT_SEC = 8
-const getSameSourceRetryTimeoutMs = (): number => {
+const getSameSourceRetryTimeoutMs = (source?: LX.Source): number => {
+  if (source) return getMusicUrlTimeoutMs(source)
   const sec = parseInt(String(settingState.setting['player.mainProcessTimeout'] ?? ''), 10)
   return Number.isFinite(sec) && sec > 0 ? sec * 1000 : SAME_SOURCE_RETRY_TIMEOUT_DEFAULT_SEC * 1000
 }
@@ -323,12 +328,11 @@ export const retrySameSourceUrl = async (
 ): Promise<string | null> => {
   if (!settingState.setting['player.enableFailureStrategy']) return null
 
-  const timeoutMs = getSameSourceRetryTimeoutMs()
-
   for (let i = 0; i < SAME_SOURCE_RETRY_MAX; i++) {
     if (global.lx.isPlayedStop) return null
     if (expectSongId && playerState.playMusicInfo.musicInfo?.id !== expectSongId) return null
     const currentMusicInfo = 'progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo
+    const timeoutMs = getSameSourceRetryTimeoutMs(currentMusicInfo.source)
     console.log(
       `[PLAYER][same_source_retry] attempt=${i + 1}/${SAME_SOURCE_RETRY_MAX} | source=${currentMusicInfo.source} | quality=${quality} | fallback_timeout=${timeoutMs / 1000}s`
     )
@@ -678,7 +682,8 @@ export const setMusicUrl = (
       playerAction.setActualSource(result.actualSource)
       global.lx.playerResolvedMusicId = result.musicInfo.id
       lastResolvedUrl = result.url
-      lastResolvedMusicId = result.musicInfo.id
+      lastResolvedMusicId = `${result.musicInfo.source}:${result.musicInfo.id}`
+      lastResolvedQuality = effectiveQuality
 
       global.lx.gettingUrlId = ''
       clearLoadTimeout()
@@ -858,18 +863,118 @@ const debouncePlay = (musicInfo: LX.Player.PlayMusic) => {
   applyLyric(musicInfo)
 }
 
-export const handlePlay = async () => {
-  if (!isInitialized()) {
-    await checkNotificationPermission()
-    void checkIgnoringBatteryOptimization()
-    await playerInitial({
-      volume: settingState.setting['player.volume'],
-      playRate: settingState.setting['player.playbackRate'],
-      cacheSize: settingState.setting['player.cacheSize']
-        ? parseInt(settingState.setting['player.cacheSize'])
-        : 0,
-      isHandleAudioFocus: settingState.setting['player.isHandleAudioFocus'],
+type NativePlayerHealth = { isPlayerReady?: () => Promise<boolean> }
+
+/** Cheap native check; a missing method means an older build, so assume ready. */
+const nativePlayerReady = async (): Promise<boolean> => {
+  const module = NativeModules.TrackPlayerModule as NativePlayerHealth | undefined
+  if (!module?.isPlayerReady) return true
+  try {
+    return await Promise.race([
+      module.isPlayerReady().then((value) => value === true),
+      new Promise<boolean>((resolve) => {
+        BackgroundTimer.setTimeout(() => resolve(false), 1_500)
+      }),
+    ])
+  } catch {
+    return false
+  }
+}
+
+const playerInitOptions = () => ({
+  volume: settingState.setting['player.volume'],
+  playRate: settingState.setting['player.playbackRate'],
+  cacheSize: settingState.setting['player.cacheSize']
+    ? parseInt(settingState.setting['player.cacheSize'])
+    : 0,
+  isHandleAudioFocus: settingState.setting['player.isHandleAudioFocus'],
+})
+
+let ensurePlayerPromise: Promise<void> | null = null
+let ensurePlayerStartedAt = 0
+/*
+  setupPlayer now fails on its own after 15s. A JS promise in an older runtime
+  could still be pending (the native bind outlived the timeout); routing every
+  later play call into it made the whole app silent until a restart. Past this
+  age the attempt is abandoned and a fresh setup runs.
+*/
+const ENSURE_PLAYER_STALL_MS = 20_000
+
+const resetPlayerInitState = () => {
+  global.lx.playerStatus.isInitialized = false
+  // Also release a stuck isIniting: otherwise initial() returns immediately
+  // and the fresh attempt never reaches native setupPlayer.
+  global.lx.playerStatus.isIniting = false
+  resetTrackList()
+  global.lx.playerTrackId = ''
+  global.lx.playerResolvedMusicId = ''
+}
+
+const runPlayerSetup = async (): Promise<void> => {
+  try {
+    await playerInitial(playerInitOptions())
+  } catch (err) {
+    // A rebind right after an idle stop can lose the first race; one retry.
+    global.lx.playerStatus.isInitialized = false
+    global.lx.playerStatus.isIniting = false
+    await new Promise<void>((resolve) => {
+      BackgroundTimer.setTimeout(resolve, 700)
     })
+    await playerInitial(playerInitOptions())
+  }
+  if (!isInitialized()) throw new Error('player not initialized after setup')
+}
+
+/**
+ * The JS "initialized" flag can outlive the native MusicService: after the
+ * idle exit the service may be destroyed/rebound (or its playback released)
+ * while this runtime is still alive. Every play path goes through this check
+ * so a stale flag cannot skip setupPlayer and leave playback silent. A hung
+ * attempt is abandoned after ENSURE_PLAYER_STALL_MS so one failed voice
+ * request cannot poison every later trigger (app tap, car, media keys).
+ */
+export const ensurePlayerReady = async (options?: { force?: boolean }): Promise<void> => {
+  const force = options?.force === true
+  if (!force && isInitialized() && (await nativePlayerReady())) return
+
+  const now = Date.now()
+  if (ensurePlayerPromise) {
+    if (!force && now - ensurePlayerStartedAt < ENSURE_PLAYER_STALL_MS) {
+      return ensurePlayerPromise
+    }
+    console.log(
+      `[PLAYER][init] previous setup stalled ${now - ensurePlayerStartedAt}ms, retrying`
+    )
+    ensurePlayerPromise = null
+    resetPlayerInitState()
+  }
+
+  if (isInitialized() || global.lx.playerStatus.isIniting) {
+    console.log('[PLAYER][init] native service released, reinitializing')
+    resetPlayerInitState()
+  }
+
+  ensurePlayerStartedAt = now
+  const attempt = runPlayerSetup()
+  ensurePlayerPromise = attempt
+  void attempt.then(
+    () => {
+      if (ensurePlayerPromise === attempt) ensurePlayerPromise = null
+    },
+    (err) => {
+      if (ensurePlayerPromise === attempt) ensurePlayerPromise = null
+      console.log(`[PLAYER][init] setup failed: ${err instanceof Error ? err.message : err}`)
+    }
+  )
+  return attempt
+}
+
+export const handlePlay = async () => {
+  const neededInit = !isInitialized()
+  await ensurePlayerReady()
+  if (neededInit) {
+    void checkNotificationPermission()
+    void checkIgnoringBatteryOptimization()
   }
 
   const { isCastActive } = await import('@/core/xiaomusic/xiaoaiCast')
@@ -913,7 +1018,18 @@ export const handlePlay = async () => {
     placeholder track, so isEmpty() is true exactly here, and such a gate would skip
     only the case this branch exists to fix.
   */
-  if (lastResolvedUrl && lastResolvedMusicId && musicInfo.id === lastResolvedMusicId) {
+  const resolvedMusicKey = `${musicInfo.source}:${musicInfo.id}`
+  const canReuseResolvedUrl =
+    !!lastResolvedUrl &&
+    lastResolvedMusicId === resolvedMusicKey &&
+    lastResolvedQuality === playerState.playQuality
+  if (!canReuseResolvedUrl) {
+    // 歌曲或音质已经变化（例如刚把全局音质切到母带），不能复用旧音质解析出来的地址
+    lastResolvedUrl = ''
+    lastResolvedMusicId = ''
+    lastResolvedQuality = ''
+  }
+  if (canReuseResolvedUrl) {
     setStatusText('')
     /*
       The track change above already emitted `musicToggled`, which clears the lyric engine,
@@ -1347,7 +1463,16 @@ export const play = () => {
     return
   }
   setStatusText('')
-  void setPlay()
+  /*
+    Resume is reachable without going through handlePlay (notification, media
+    key, in-app button). If the native service was recreated meanwhile, play()
+    would otherwise post to an unconfigured player.
+  */
+  void ensurePlayerReady()
+    .then(() => setPlay())
+    .catch((err) => {
+      console.log(`[PLAYER][play] setup before resume failed: ${err instanceof Error ? err.message : err}`)
+    })
 }
 
 /**

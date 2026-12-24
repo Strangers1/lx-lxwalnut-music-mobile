@@ -225,6 +225,7 @@ export const SETTING_SEARCH_MAP: Record<string, GroupId> = {
   setting_play_main_process_timeout: 'play',
   setting_play_s2t: 'play',
   setting_play_show_bluetooth_lyric: 'play',
+  setting_play_show_carwith_lyric: 'play',
   setting_play_show_roma: 'play',
   setting_play_show_translation: 'play',
   setting_play_toggle_source_max_retry: 'play',

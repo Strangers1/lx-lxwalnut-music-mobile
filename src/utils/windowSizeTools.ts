@@ -1,11 +1,40 @@
 import { Dimensions, StatusBar } from 'react-native'
 import { getWindowSize as getWindowSizeRaw } from './nativeModules/utils'
+import {
+  type ActiveWindowInfo,
+  getActiveWindowInfo,
+  isCarWithKuwo,
+  onCarWithEvent,
+} from './nativeModules/carWith'
 
 import commonAction from '@/store/common/action'
 
 export const HORIZONTAL_RATIO = 1.2
 
 const SIZE_TOLERANCE = 8
+
+/*
+  CarWith projects the Activity onto a virtual display, but RN's Dimensions
+  always report the phone (default) display. While the Activity window lives on
+  a non-default display, native reports its real geometry (ActiveWindowChanged /
+  getActiveWindowInfo) and that size owns windowSizeTools; phone Dimensions
+  updates are ignored until the window returns to the phone screen.
+*/
+let externalWindowActive = false
+export const hasExternalWindow = () => externalWindowActive
+
+const applyActiveWindow = (info: ActiveWindowInfo | null) => {
+  if (info && info.displayId !== 0 && info.width > 0 && info.height > 0 && info.scale > 0) {
+    externalWindowActive = true
+    windowSizeTools.setWindowSize(info.width / info.scale, info.height / info.scale)
+  } else if (externalWindowActive) {
+    externalWindowActive = false
+    const screen = Dimensions.get('screen')
+    if (screen.width && screen.height) {
+      windowSizeTools.setWindowSize(screen.width, screen.height)
+    }
+  }
+}
 
 export type SizeHandler = (size: { width: number; height: number }) => void
 export const getWindowSize = async () => {
@@ -35,6 +64,7 @@ export const windowSizeTools = {
   },
   async init() {
     Dimensions.addEventListener('change', ({ screen }) => {
+      if (externalWindowActive) return
       if (!screen.width || !screen.height) return
       if (!this.size.width || !this.size.height) return
       const wasHorizontal = this.size.width / this.size.height > HORIZONTAL_RATIO
@@ -59,6 +89,14 @@ export const windowSizeTools = {
         width: Math.round(window.width),
         height: Math.round(window.height) + (StatusBar.currentHeight ?? 0),
       }
+    }
+    // Kuwo projection flavour only; the QQ flavour keeps the 06c behaviour.
+    if (isCarWithKuwo()) {
+      onCarWithEvent('ActiveWindowChanged', applyActiveWindow)
+      // The car display may vanish with the Activity still parked on it; the
+      // disconnect event restores the phone size even without a layout pass.
+      onCarWithEvent('CarWithDisconnected', () => applyActiveWindow(null))
+      void getActiveWindowInfo().then(applyActiveWindow)
     }
     return size
   },

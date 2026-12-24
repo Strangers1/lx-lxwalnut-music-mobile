@@ -28,6 +28,8 @@ import { initPlatformAccounts } from '@/core/platformAccount'
 
 let isFirstPush = true
 const handlePushedHomeScreen = async () => {
+  // An Activity exists now: the Alert-based tips can be shown again.
+  ;(global as any).lx.carwithHeadless = false
   await cheatTip()
   if (settingState.setting['common.isAgreePact']) {
     if (isFirstPush) {
@@ -67,7 +69,7 @@ const handlePushedHomeScreen = async () => {
 }
 
 let isInited = false
-export default async () => {
+const initApp = async (): Promise<() => Promise<void>> => {
   if (isInited) return handlePushedHomeScreen
   bootLog('Initing...')
   commonActions.setFontSize(global.lx.fontSize)
@@ -120,6 +122,19 @@ export default async () => {
   await initCommonState(setting)
   bootLog('Common State inited.')
 
+  // CarWith bridge: no-op unless this APK was built with -Pcarwith=true.
+  // Snapshot building reads local/list data, so it must run after dataInit.
+  try {
+    const carWith = require('@/core/carwith') as typeof import('@/core/carwith')
+    // Exposed so the headless boot task (no Activity) can wait until queued
+    // voice commands have been consumed and playback requested before it ends.
+    const carwithInit = carWith.initCarWith()
+    ;(global as any).lx.carwithInitPromise = carwithInit
+    void carwithInit
+  } catch (err: any) {
+    bootLog(`CarWith init failed: ${err?.message ?? err}`)
+  }
+
   const playlistService = require('@/core/xiaomusic/xiaomiPlaylistService')
   try {
     playlistService.initPlayMode()
@@ -151,4 +166,21 @@ export default async () => {
   isInited ||= true
 
   return handlePushedHomeScreen
+}
+
+/**
+ * Headless browsing can boot JS while the user is also opening the app. Both
+ * callers must share one initialization; running it twice used to rebuild the
+ * player and list stores concurrently and could lose the first run's data.
+ */
+let initPromise: Promise<() => Promise<void>> | null = null
+
+export default (): Promise<() => Promise<void>> => {
+  if (!initPromise) {
+    initPromise = initApp().catch((err) => {
+      initPromise = null
+      throw err
+    })
+  }
+  return initPromise
 }

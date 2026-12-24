@@ -362,6 +362,15 @@ export const initSetting = async () => {
   }
 
   /*
+    2.16: the first CarWith lyric build shipped `player.isShowCarWithLyric: false`
+    by default, so every device that launched it already stored `false`. Turn it
+    on once; after this version the user's own choice is kept.
+  */
+  if (setting && compareVer((setting.version as string) ?? '', '2.16') < 0) {
+    setting['player.isShowCarWithLyric'] = true
+  }
+
+  /*
     The effect itself can only be on while the master gate is on. This runs on every
     launch (not just once) because backup import and cloud sync write a whole
     settings object straight back, so a stored `true` can reappear at any time.

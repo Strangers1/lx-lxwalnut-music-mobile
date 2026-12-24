@@ -37,6 +37,10 @@ declare global {
       'version.autoCheckUpdate': boolean
       'common.isAutoTheme': boolean
       'common.isDarkTheme': boolean
+      /** Follow the car's day/night mode while CarWith is connected (Kuwo). */
+      'common.followCarWithTheme': boolean
+      /** Follow local sunrise/sunset while CarWith is connected (Kuwo). */
+      'common.followSunTheme': boolean
 
       'common.langId': I18n['locale'] | null
 
@@ -218,6 +222,8 @@ declare global {
       'player.isS2t': boolean
 
       'player.isShowBluetoothLyric': boolean
+
+      'player.isShowCarWithLyric': boolean
 
       'player.isEnableWordByWordLyric': boolean
 

@@ -3,10 +3,13 @@ import { createDefaultPlayDetailProfiles } from '@/core/playDetailProfile'
 import { cloneOriginalTune } from '@/core/bgTune'
 
 const defaultSetting: LX.AppSetting = {
-  version: '2.15',
+  version: '2.16',
   'version.autoCheckUpdate': true,
   'common.isAutoTheme': false,
   'common.isDarkTheme': false,
+  // CarWith theme-follow (Kuwo projection flavour only).
+  'common.followCarWithTheme': true,
+  'common.followSunTheme': false,
   'common.langId': null,
   'common.apiSource': '',
   'common.apiSourceMode': 'global',
@@ -144,6 +147,7 @@ const defaultSetting: LX.AppSetting = {
   'player.isShowNotificationImage': true,
   'player.isS2t': false,
   'player.isShowBluetoothLyric': false,
+  'player.isShowCarWithLyric': true,
   'player.isEnableWordByWordLyric': false,
   'player.isOldPlayerStyle': true,
   'player.isFixedBottomPlayer': false,

@@ -18,9 +18,11 @@ import {
   showRemoteLyric,
 } from '@/core/desktopLyric'
 import playerState from '@/store/player/state'
-import { updateNowPlayingTitles } from '@/plugins/player/utils'
+import { updateNowPlayingTitles, updateCarWithLyrics } from '@/plugins/player/utils'
 import { setLastLyric } from '@/core/player/playInfo'
 import { state } from '@/plugins/player/playList'
+
+const isCarWithLyricEnabled = () => settingState.setting['player.isShowCarWithLyric'] === true
 
 const updateRemoteLyric = async (lrc?: string) => {
   setLastLyric(lrc)
@@ -54,9 +56,13 @@ export default async (setting: LX.AppSetting) => {
       updateSetting({ 'desktopLyric.enable': false })
     })
   }
-  if (setting['player.isShowBluetoothLyric']) {
+  if (setting['player.isShowBluetoothLyric'] || setting['player.isShowCarWithLyric']) {
+    // Both lyrics features share the same per-line event source.
     showRemoteLyric(true).catch(() => {
-      updateSetting({ 'player.isShowBluetoothLyric': false })
+      if (settingState.setting['player.isShowBluetoothLyric'])
+        updateSetting({ 'player.isShowBluetoothLyric': false })
+      if (settingState.setting['player.isShowCarWithLyric'])
+        updateSetting({ 'player.isShowCarWithLyric': false })
     })
   }
   onDesktopLyricPositionChange((position) => {
@@ -71,11 +77,19 @@ export default async (setting: LX.AppSetting) => {
     }
   })
   onLyricLinePlay(({ text, extendedLyrics }) => {
-    if (!settingState.setting['player.isShowBluetoothLyric']) return
-    if (!text && !state.isPlaying) {
-      void updateRemoteLyric()
-    } else {
-      void updateRemoteLyric(text)
+    const isBluetoothLyric = settingState.setting['player.isShowBluetoothLyric']
+    const isCarWithLyric = isCarWithLyricEnabled()
+    if (!isBluetoothLyric && !isCarWithLyric) return
+    const isStop = !text && !state.isPlaying
+    if (isCarWithLyric) {
+      void updateCarWithLyrics(isStop ? '' : text, null)
+    }
+    if (isBluetoothLyric) {
+      if (isStop) {
+        void updateRemoteLyric()
+      } else {
+        void updateRemoteLyric(text)
+      }
     }
   })
 
@@ -83,6 +97,20 @@ export default async (setting: LX.AppSetting) => {
   global.app_event.on('pause', pause)
   global.app_event.on('stop', stop)
   global.app_event.on('error', pause)
-  global.app_event.on('musicToggled', stop)
-  global.app_event.on('lyricUpdated', setLyric)
+  global.app_event.on('musicToggled', () => {
+    stop()
+    if (isCarWithLyricEnabled()) {
+      // Do not leave the previous song's lyrics on the car screen while the
+      // next song's LRC is being fetched.
+      void updateCarWithLyrics('', '')
+    }
+  })
+  global.app_event.on('lyricUpdated', () => {
+    if (isCarWithLyricEnabled()) {
+      // A newly loaded song: drop the stale line, push the whole LRC. The
+      // per-line events will fill the current line as playback advances.
+      void updateCarWithLyrics('', playerState.musicInfo.lrc ?? '')
+    }
+    void setLyric()
+  })
 }

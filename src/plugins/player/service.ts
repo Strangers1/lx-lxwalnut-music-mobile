@@ -1,18 +1,20 @@
 import { AppState } from 'react-native'
 import TrackPlayer, { State as TPState, Event as TPEvent } from 'react-native-track-player'
 import playerState from '@/store/player/state'
-import { isTempId, isEmpty } from './utils'
+import { isTempId, isEmpty, updateCarWithPlayMode, updateCarWithCollectState } from './utils'
 import { exitApp } from '@/core/common'
 import { getCurrentTrackId } from './playList'
-import { pause, play, playNext, playPrev } from '@/core/player/player'
+import { pause, play, playNext, playPrev, ensurePlayerReady } from '@/core/player/player'
 import { showDesktopLyric, hideDesktopLyric } from '@/core/desktopLyric'
 import { updateSetting } from '@/core/common'
 import settingState from '@/store/setting/state'
+import { MUSIC_TOGGLE_MODE } from '@/config/constant'
 import { onWidgetPlayPause, onWidgetPrev, onWidgetNext } from '@/utils/nativeModules/musicWidget'
 import { playerLog } from '@/utils/log'
 import { getAllKeys, removeDataMultiple } from '@/plugins/storage'
 import { log } from '@/utils/log'
 import { isWyCloudMusic } from '@/core/music/utils'
+import { carWithLog } from '@/utils/nativeModules/carWith'
 
 let isInitialized = false
 let lastCloudPlayStartedId = ''
@@ -20,6 +22,37 @@ let lastCloudPlayStartedId = ''
 const handleExitApp = async (reason: string) => {
   global.lx.isPlayedStop = false
   exitApp(reason)
+}
+
+/*
+  CarWith's now-playing card has its own play-mode button and heart. Both are
+  disabled until the MediaSession metadata carries the matching ucar keys, so
+  the native side keeps publishing them from these two helpers. Card mode
+  order is 0 随机 / 1 单曲 / 2 列表 — different from QQ's AIDL Data.PlayMode
+  (0 列表 / 1 单曲 / 2 随机).
+*/
+const CAR_CARD_PLAY_MODE_KEY = 'ucar.media.bundle.PLAY_MODE'
+
+const carCardModeFromSetting = (): number => {
+  switch (settingState.setting['player.togglePlayMethod']) {
+    case MUSIC_TOGGLE_MODE.random:
+      return 0
+    case MUSIC_TOGGLE_MODE.singleLoop:
+      return 1
+    default:
+      return 2
+  }
+}
+
+const carCardSettingFromMode = (mode: number) => {
+  switch (mode) {
+    case 0:
+      return MUSIC_TOGGLE_MODE.random
+    case 1:
+      return MUSIC_TOGGLE_MODE.singleLoop
+    default:
+      return MUSIC_TOGGLE_MODE.listLoop
+  }
 }
 
 const registerPlaybackService = async () => {
@@ -35,20 +68,32 @@ const registerPlaybackService = async () => {
     recoveryAttempt: number
   } | null = null
   TrackPlayer.addEventListener(TPEvent.RemotePlay, () => {
-    play()
+    carWithLog('media', 'play')
+    void ensurePlayerReady()
+      .then(() => play())
+      .catch(() => {})
   })
 
   TrackPlayer.addEventListener(TPEvent.RemotePause, () => {
+    carWithLog('media', 'pause')
     void pause()
   })
 
   TrackPlayer.addEventListener(TPEvent.RemoteNext, () => {
-    void playNext()
+    // Next also switches tracks, so the native player must exist first; after
+    // the idle exit playNext() would otherwise run against a dead service.
+    carWithLog('media', 'next')
+    void ensurePlayerReady()
+      .then(() => playNext())
+      .catch(() => {})
   })
 
   // SkipToPrevious -> Previous track (standard)
   TrackPlayer.addEventListener(TPEvent.RemotePrevious, () => {
-    void playPrev()
+    carWithLog('media', 'previous')
+    void ensurePlayerReady()
+      .then(() => playPrev())
+      .catch(() => {})
   })
 
   // JumpBackward (Rewind slot) -> LRC toggle
@@ -68,6 +113,7 @@ const registerPlaybackService = async () => {
   })
 
   TrackPlayer.addEventListener(TPEvent.RemoteStop, () => {
+    carWithLog('media', 'stop (notification cancelled)')
     void (async () => {
       const position = await TrackPlayer.getPosition().catch(() => -1)
       const playState = await TrackPlayer.getState().catch(() => -1)
@@ -80,6 +126,74 @@ const registerPlaybackService = async () => {
     })()
     void pause()
   })
+
+  /*
+    Voice assistants (XiaoAi) drive third-party players through the MediaSession
+    controller rather than by binding to the app. RNTP already forwards
+    session.onPlayFromSearch / onPlayFromMediaId as these two events; without
+    listeners the search request was silently dropped and the assistant card
+    stayed on its loading spinner.
+  */
+  TrackPlayer.addEventListener(TPEvent.RemotePlaySearch, (data: any) => {
+    const query = String(data?.query ?? '').trim()
+    const title = String(data?.title ?? '').trim()
+    const artist = String(data?.artist ?? '').trim()
+    const keyword = (query || [title, artist].filter(Boolean).join(' ')).trim()
+    carWithLog(
+      'media',
+      `playFromSearch query="${query}" title="${title}" artist="${artist}" focus="${data?.focus ?? ''}"`
+    )
+    if (!keyword) return
+    const voiceArtist = !query && !title ? artist : ''
+    if (voiceArtist) {
+      void (
+        require('@/core/carwith') as typeof import('@/core/carwith')
+      ).handleVoiceArtist(voiceArtist)
+      return
+    }
+    void (
+      require('@/core/carwith') as typeof import('@/core/carwith')
+    ).handleVoiceSearch(keyword)
+  })
+
+  TrackPlayer.addEventListener(TPEvent.RemotePlayId, (data: any) => {
+    const id = String(data?.id ?? '').trim()
+    carWithLog('media', `playFromId id="${id.slice(0, 120)}"`)
+    if (!id) return
+    void (
+      require('@/core/carwith') as typeof import('@/core/carwith')
+    ).handleVoiceId(id)
+  })
+
+  /*
+    CarWith taps on the now-playing card travel through MediaControllerCompat
+    .sendCustomAction, which RNTP now forwards here. The play-mode tap only
+    reports the currently displayed mode, so the app computes the next one.
+  */
+  TrackPlayer.addEventListener(TPEvent.RemoteCustomAction, (data: any) => {
+    const action = String(data?.action ?? '')
+    const extras = data?.extras ?? {}
+    carWithLog('media', `custom action=${action}`)
+    if (action === 'ucar.media.action.PLAY_MODE') {
+      const reported = Number(extras?.[CAR_CARD_PLAY_MODE_KEY])
+      const current = Number.isFinite(reported)
+        ? ((Math.trunc(reported) % 3) + 3) % 3
+        : carCardModeFromSetting()
+      const next = (current + 1) % 3
+      updateSetting({ 'player.togglePlayMethod': carCardSettingFromMode(next) })
+      void updateCarWithPlayMode(next)
+      carWithLog('mode', `card tap ${current} -> ${next}`)
+    } else if (action === 'ucar.media.action.COLLECT') {
+      void (
+        require('@/core/carwith') as typeof import('@/core/carwith')
+      ).handleCarCollect()
+    }
+  })
+
+  // Prime the card keys before the first track loads so neither button starts
+  // out grayed; the real favorite state follows with the first track change.
+  void updateCarWithPlayMode(carCardModeFromSetting())
+  void updateCarWithCollectState(false)
 
   // Widget button handlers
   onWidgetPlayPause(() => {

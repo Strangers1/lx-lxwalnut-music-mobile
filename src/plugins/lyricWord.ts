@@ -146,6 +146,146 @@ const normalizeInlineWordLine = (line: string): string | null => {
 const normalizeWordLyricLine = (line: string): string =>
   normalizeQrcLine(line) ?? normalizeA2Line(line) ?? normalizeInlineWordLine(line) ?? line
 
+const WORD_TOKEN_RE = /\(\d+,\d+(?:,\d+)?\)/g
+const WORD_TAG_RE = /<\d+(?:[.:]\d+)*(?:,\d+)?>/g
+const HAS_WORD_TOKEN_RE = /\(\d+,\d+(?:,\d+)?\)/
+const HAS_WORD_TAG_RE = /<\d+(?:[.:]\d+)*(?:,\d+)?>/
+const BARE_QRC_HEADER_RE = /^\[(\d+),(\d+)\]\s*$/
+const TIMED_LINE_RE = /^\[([\d:.]+)\](.*)$/
+/*
+  A stamp the phone lyric parser cannot read either, because the fraction went
+  negative: "[00:-1.0]作词: 林达浪/h3R3", "[00:00.-750]作曲: DiESi".
+*/
+const BAD_STAMP_LINE_RE = /^\[[\d:.]*-[\d:.]*\](.*)$/
+// What the phone lyric list really shows: a [mm:ss(.fff)] stamp and its text.
+const PLAIN_STAMP_RE = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)$/
+
+/*
+  Kuwo's online word files hold the same phrase twice: the plain timed line the
+  phone shows ("[00:12.250]我们的过去") and the word-sync line that carries the
+  per-word timing ("[12250,2820](12250,1290,0)我(13010,4780)们…"). The phone's
+  lrc-file-parser skips the second one - its stamp is not [mm:ss.fff] - so the
+  car must drop it as well, otherwise the line above the current lyric repeats
+  it. Same text within this window counts as the same phrase.
+*/
+const MIRROR_WINDOW_MS = 5_000
+
+const compareText = (text: string): string => text.replace(/\s+/g, '').toLocaleLowerCase()
+
+/*
+  Dropping the timing markers and keeping the text in order works for every
+  word-sync shape: AMLYRC/YRC puts "(start,duration,0)" before each word, the
+  postfix style after it, and the tag style uses "<mm:ss.xx>word" /
+  "<offset,duration>word".
+*/
+const stripWordMarkers = (body: string): string =>
+  body.replace(WORD_TOKEN_RE, '').replace(WORD_TAG_RE, '')
+
+/**
+ * CarWith's lyric page parses the whole LRC itself and only understands plain
+ * `[mm:ss.SSS]text` lines. The word-sync formats Kuwo's sources return -
+ * AMLYRC/YRC `[12250,2820](12250,1290,0)Start(13540,710,0)ing`, the same header
+ * on its own line followed by the words (`[13010,4780]` + the words), the
+ * postfix `Start(12250,1290,0)ing` style and the `<mm:ss.xx>` tag style - were
+ * forwarded verbatim, so the car printed the timing markers as lyrics.
+ * This rewrites those lines to `[mm:ss.SSS]text`, drops the ones that only
+ * repeat a plain timed line the phone already shows, and keeps credit lines
+ * whose stamp is unreadable as bare text (CarWith prints unparseable lines
+ * verbatim, so `作词: …` without a stamp still shows up). Ordinary LRC lines are
+ * left byte-identical. Returns null when nothing has to change, so the caller
+ * can keep the original untouched.
+ */
+export const toPlainTimedLyric = (text: string): string | null => {
+  const rawLines = text.replace(/\r/g, '').split('\n')
+
+  const plainLines: { time: number; text: string }[] = []
+  for (const line of rawLines) {
+    const timed = line.match(PLAIN_STAMP_RE)
+    if (!timed) continue
+    const body = timed[4] ?? ''
+    // Only a line the phone shows as-is counts: a word-sync line must not be
+    // compared with itself.
+    if (HAS_WORD_TOKEN_RE.test(body) || HAS_WORD_TAG_RE.test(body)) continue
+    const text2 = body.trim()
+    if (!text2) continue
+    plainLines.push({
+      time: parseTimestampMs(`${timed[1]}:${timed[2]}.${timed[3] ?? '0'}`),
+      text: compareText(text2),
+    })
+  }
+  const mirrorsPlainLine = (lineTime: number | null, body: string): boolean => {
+    const cmp = compareText(body)
+    if (!cmp) return true
+    return plainLines.some(
+      (plain) =>
+        plain.text === cmp &&
+        (lineTime == null || Math.abs(plain.time - lineTime) <= MIRROR_WINDOW_MS)
+    )
+  }
+
+  // A word line without a stamp of its own belongs to the line before it.
+  let lastTime: number | null = null
+  const out: string[] = []
+  let changed = 0
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]
+    const header = line.match(BARE_QRC_HEADER_RE)
+    if (header) {
+      const lineStart = Number(header[1])
+      const next = rawLines[i + 1] ?? ''
+      // AMLYRC puts the [start,duration] header on its own line and the words
+      // (or the credit text) on the line that follows it.
+      if (next && !next.startsWith('[')) {
+        i++
+        const body = stripWordMarkers(next).trim()
+        if (!mirrorsPlainLine(lineStart, body)) out.push(`[${formatTime(lineStart)}]${body}`)
+        changed++
+        continue
+      }
+      // An orphan header has nothing the car can show.
+      changed++
+      continue
+    }
+    const qrc = line.match(QRC_LINE)
+    if (qrc) {
+      lastTime = Number(qrc[1])
+      const body = stripWordMarkers(qrc[3] ?? '').trim()
+      if (!mirrorsPlainLine(lastTime, body)) out.push(`[${formatTime(lastTime)}]${body}`)
+      changed++
+      continue
+    }
+    const bad = line.match(BAD_STAMP_LINE_RE)
+    if (bad) {
+      const body = stripWordMarkers(bad[1] ?? '').trim()
+      if (body) out.push(body)
+      changed++
+      continue
+    }
+    const timed = line.match(TIMED_LINE_RE)
+    if (timed) {
+      lastTime = parseTimestampMs(timed[1])
+      const body = timed[2] ?? ''
+      // An ordinary timed line goes to the car untouched.
+      if (!body || (!HAS_WORD_TOKEN_RE.test(body) && !HAS_WORD_TAG_RE.test(body))) {
+        out.push(line)
+        continue
+      }
+      const stripped = stripWordMarkers(body).trim()
+      if (!mirrorsPlainLine(lastTime, stripped)) out.push(`[${formatTime(lastTime)}]${stripped}`)
+      changed++
+      continue
+    }
+    if (!line.startsWith('[') && (HAS_WORD_TOKEN_RE.test(line) || HAS_WORD_TAG_RE.test(line))) {
+      const stripped = stripWordMarkers(line).trim()
+      if (!mirrorsPlainLine(lastTime, stripped)) out.push(stripped)
+      changed++
+      continue
+    }
+    out.push(line)
+  }
+  return changed ? out.join('\n') : null
+}
+
 export const parseWordLyric = (text: string): ParsedWordLine[] => {
   const lineMap = new Map<number, ParsedWord[]>()
   for (const rawLine of text.split(/\r\n|\n/)) {

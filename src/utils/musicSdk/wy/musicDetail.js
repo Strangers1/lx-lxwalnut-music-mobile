@@ -60,8 +60,14 @@ export const fetchAndApplyDetailedQuality = async (musicInfo, retryNum = 0, sile
 
     const data = body.data
 
-    const newTypes = [...musicInfo.meta.qualitys]
-    const new_Types = { ...musicInfo.meta._qualitys }
+    const existingQualitys = Array.isArray(currentMusicInfo.meta.qualitys)
+      ? currentMusicInfo.meta.qualitys
+      : Object.entries(currentMusicInfo.meta._qualitys || {}).map(([type, info]) => ({
+          type,
+          size: info?.size ?? null,
+        }))
+    const newTypes = [...existingQualitys]
+    const new_Types = { ...currentMusicInfo.meta._qualitys }
 
     if (data.jm && data.jm.size && !new_Types.master) {
       const size = sizeFormate(data.jm.size)
@@ -76,9 +82,9 @@ export const fetchAndApplyDetailedQuality = async (musicInfo, retryNum = 0, sile
     }
 
     const updatedMusicInfo = {
-      ...musicInfo,
+      ...currentMusicInfo,
       meta: {
-        ...musicInfo.meta,
+        ...currentMusicInfo.meta,
         qualitys: newTypes,
         _qualitys: new_Types,
         _full: true,
