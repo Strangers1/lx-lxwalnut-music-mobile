@@ -56,6 +56,7 @@ public class MetadataManager {
 
     private final MusicService service;
     private final MediaSessionCompat session;
+    private static volatile MediaSessionCompat.Token staticSessionToken;
 
     private int ratingType = RatingCompat.RATING_NONE;
     private int forwardJumpInterval = 15;
@@ -77,6 +78,7 @@ public class MetadataManager {
         String channel = Utils.getNotificationChannel(service);
         this.builder = new NotificationCompat.Builder(service, channel);
         this.session = new MediaSessionCompat(service, "TrackPlayer", null, null);
+        staticSessionToken = this.session.getSessionToken();
 
         session.setFlags(MediaSessionCompat.FLAG_HANDLES_QUEUE_COMMANDS);
         session.setCallback(new SearchSafeButtonEvents(service, manager) {
@@ -138,6 +140,10 @@ public class MetadataManager {
 
         // Make it visible in the lockscreen
         builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+    }
+
+    public static MediaSessionCompat.Token getSessionTokenStatic() {
+        return staticSessionToken;
     }
 
     public MediaSessionCompat getSession() {
@@ -396,6 +402,7 @@ public class MetadataManager {
         service.stopForeground(true);
 
         session.setActive(false);
+        if (staticSessionToken == session.getSessionToken()) staticSessionToken = null;
         session.release();
     }
 
