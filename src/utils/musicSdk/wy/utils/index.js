@@ -1,16 +1,19 @@
 import { httpFetch } from '../../../request'
 import { eapi } from './crypto'
 
+// 与桌面端保持一致：eapi 请求体必须显式 URL 编码为 `params=...`，
+// 并使用 interface3 主机；部分网络下旧 interface 主机/表单对象会被网易返回空搜索。
 export const eapiRequest = (url, data) => {
-  return httpFetch('https://interface.music.163.com/eapi/batch', {
+  const params = eapi(url, data).params
+  return httpFetch('https://interface3.music.163.com/eapi/batch', {
     method: 'post',
     headers: {
       'User-Agent':
         'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
       origin: 'https://music.163.com',
-      // cookie: '',
+      'Content-Type': 'application/x-www-form-urlencoded',
     },
-    form: eapi(url, data),
+    body: `params=${encodeURIComponent(params)}`,
   })
 }
 

@@ -59,6 +59,41 @@ export default {
     return searchRequest.promise.then(({ body }) => body)
   },
 
+  getSinger(singers) {
+    return (singers || []).map((singer) => singer.name).join('、')
+  },
+
+  normalizeSong(item) {
+    // 兼容新搜索接口 simpleSongData 与旧 cloudsearch 返回的歌曲结构
+    if (item?.baseInfo?.simpleSongData) item = item.baseInfo.simpleSongData
+    if (item?.album && item?.duration != null && !item.ar) {
+      return {
+        ...item,
+        ar: item.artists || [],
+        al: item.album || {},
+        dt: item.duration,
+        alia: item.alias || [],
+        privilege: item.privilege || item.privileges?.[0] || {},
+      }
+    }
+    return item
+  },
+
+  async enrichSearchList(list) {
+    if (!list?.length) return list
+    try {
+      const detail = await musicDetailApi.getList(
+        list.map((item) => item.songmid),
+        0,
+        true
+      )
+      if (Array.isArray(detail?.list) && detail.list.length) return detail.list
+    } catch (err) {
+      console.log('song detail supplement failed, fallback to raw search result:', err.message)
+    }
+    return list
+  },
+
   async searchBySerpApi(str) {
     const apiKey = settingState.setting['common.wy_serpapi_key']?.trim()
     if (!apiKey) return []
@@ -83,68 +118,59 @@ export default {
     }
   },
 
-  getSinger(singers) {
-    return singers.map((singer) => singer.name).join('、')
-  },
-
   handleResult(rawList) {
     if (!rawList) return []
 
-    return rawList.map((item) => {
-      item = item.baseInfo.simpleSongData
+    return rawList.map((rawItem) => {
+      const item = this.normalizeSong(rawItem)
+      const privilege = item.privilege || {}
+      const artists = item.ar || []
+      const album = item.al || {}
+      const qualityMap = {}
+
+      const addQuality = (type, rawSize) => {
+        if (rawSize == null) return
+        qualityMap[type] = { size: sizeFormate(rawSize) }
+      }
+
+      if (item.l?.size != null) addQuality('128k', item.l.size)
+      if (item.m?.size != null) addQuality('192k', item.m.size)
+      if (item.h?.size != null) addQuality('320k', item.h.size)
+      if (item.sq?.size != null) addQuality('flac', item.sq.size)
+      if (item.hr?.size != null) addQuality('hires', item.hr.size)
+      if (item.je?.size != null) addQuality('atmos', item.je.size)
+      if (item.jm?.size != null) addQuality('master', item.jm.size)
 
       const types = []
       const _types = {}
-      let size
-
-      if (item.hr) {
-        size = sizeFormate(item.hr.size)
-        types.push({ type: 'hires', size })
-        _types.hires = { size }
+      for (const type of ['master', 'atmos_plus', 'atmos', 'hires', 'flac', '320k', '192k', '128k']) {
+        if (!qualityMap[type]) continue
+        types.push({ type, size: qualityMap[type].size })
+        _types[type] = qualityMap[type]
       }
-      if (item.sq) {
-        size = sizeFormate(item.sq.size)
-        types.push({ type: 'flac', size })
-        _types.flac = { size }
-      }
-      if (item.h) {
-        size = sizeFormate(item.h.size)
-        types.push({ type: '320k', size })
-        _types['320k'] = { size }
-      }
-      if (item.m && !_types['128k']) {
-        size = sizeFormate(item.m.size)
-        types.push({ type: '128k', size })
-        _types['128k'] = { size }
-      }
-      if (item.l && !_types['128k']) {
-        size = sizeFormate(item.l.size)
-        types.push({ type: '128k', size })
-        _types['128k'] = { size }
-      }
-      types.reverse()
 
       return {
-        singer: this.getSinger(item.ar),
-        artists: item.ar,
-        name: item.name,
+        singer: this.getSinger(artists),
+        artists,
+        name: item.name || '',
         fee: item.fee,
-        alias: item.alia && item.alia.length ? item.alia[0] : '',
-        albumName: item.al.name,
-        albumId: item.al.id,
+        alias: item.alia?.join(' / ') || '',
+        albumName: album.name || '',
+        albumId: album.id,
         source: 'wy',
-        interval: formatPlayTime(item.dt / 1000),
+        interval: formatPlayTime((item.dt || 0) / 1000),
         songmid: item.id,
-        img: item.al.picUrl,
+        img: album.picUrl || '',
         lrc: null,
         types,
         _types,
         typeUrl: {},
+        privilege,
         meta: {
           songId: item.id,
-          albumName: item.al.name,
-          albumId: item.al.id,
-          picUrl: item.al.picUrl,
+          albumName: album.name || '',
+          albumId: album.id,
+          picUrl: album.picUrl || '',
           qualitys: types,
           _qualitys: _types,
           fee: item.fee,
@@ -156,41 +182,26 @@ export default {
     })
   },
 
-  search(str, page = 1, limit, retryNum = 0, options = {}) {
-    if (++retryNum > 3) return Promise.reject(new Error('try max num'))
+  async search(str, page = 1, limit, retryNum = 0, options = {}) {
     if (limit == null) limit = this.limit
-    return this.musicSearch(str, page, limit)
-      .then(async (result) => {
-        if (!result || result.code !== 200) {
-          console.log('retry search:', retryNum)
-          return this.search(str, page, limit, retryNum, options)
-        }
-        let list = this.handleResult(result.data.resources || [])
-        if (list.length) {
-          try {
-            const detail = await musicDetailApi.getList(
-              list.map((item) => item.songmid),
-              0,
-              true
-            )
-            list = detail.list
-          } catch (err) {
-            console.log(
-              'song detail supplement failed, fallback to raw search result:',
-              err.message
-            )
-          }
-        }
-        if (!list) return this.search(str, page, limit, retryNum, options)
+    let result
+    try {
+      result = await this.musicSearch(str, page, limit)
+    } catch (err) {
+      console.log('[WY][search] new search api error, fallback to cloudsearch:', err.message)
+    }
+
+    if (result?.code === 200) {
+      let list = this.handleResult(result.data?.resources || [])
+      list = await this.enrichSearchList(list)
+      if (list.length || !result.data?.totalCount) {
         if (page === 1 && options.enableSerpApi) {
           const serpList = await this.searchBySerpApi(str)
           if (serpList.length) list = uniqueListBySongId([...serpList, ...list])
         }
-
-        this.total = Math.max(result.data.totalCount || 0, list.length)
+        this.total = Math.max(result.data?.totalCount || 0, list.length)
         this.page = page
         this.allPage = this.total ? Math.ceil(this.total / this.limit) : 0
-
         return {
           list,
           allPage: this.allPage,
@@ -198,11 +209,54 @@ export default {
           total: this.total,
           source: 'wy',
         }
-      })
-      .catch((err) => {
-        console.log('[WY][search] search_error, retry:', err.message, 'attempt:', retryNum)
-        return this.search(str, page, limit, retryNum, options)
-      })
+      }
+    }
+    if (result && result.code !== 200) {
+      console.log(
+        `[WY][search] new search api failed (code=${result.code}${result.message ? `, ${result.message}` : ''}), fallback to cloudsearch`
+      )
+    }
+    return this.searchLegacy(str, page, limit, options)
+  },
+
+  // 新接口异常、返回非 200 或空结果时回退到旧云搜索接口（与桌面端保持一致）
+  async searchLegacy(str, page = 1, limit, options = {}) {
+    if (limit == null) limit = this.limit
+    const searchRequest = eapiRequest('/api/cloudsearch/pc', {
+      s: str,
+      type: 1,
+      limit,
+      total: page === 1,
+      offset: limit * (page - 1),
+    })
+    const { body: result } = await searchRequest.promise
+    if (!result || result.code !== 200) {
+      const detail = result?.code != null ? `code=${result.code}` : 'empty response'
+      throw new Error(`cloudsearch failed: ${detail}${result?.message ? ` ${result.message}` : ''}`)
+    }
+
+    const songs = result.result?.songs || []
+    const privileges = result.result?.privileges || songs.map((song) => song.privilege || {})
+    let list = this.handleResult(
+      songs.map((song, index) => ({ ...song, privilege: privileges[index] ?? song.privilege }))
+    )
+    list = await this.enrichSearchList(list)
+    if (page === 1 && options.enableSerpApi) {
+      const serpList = await this.searchBySerpApi(str)
+      if (serpList.length) list = uniqueListBySongId([...serpList, ...list])
+    }
+
+    const total = result.result?.songCount || list.length
+    this.total = Math.max(total, list.length)
+    this.page = page
+    this.allPage = this.total ? Math.ceil(this.total / limit) : 0
+    return {
+      list,
+      allPage: this.allPage,
+      limit,
+      total: this.total,
+      source: 'wy',
+    }
   },
 
   searchSinger(str, page = 1, limit = 20, retryNum = 0) {
