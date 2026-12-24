@@ -1,3 +1,4 @@
+import { onAppLaunched } from '@/navigation/regLaunchedEvent'
 import { Alert } from 'react-native'
 import {
   type InitParams,
@@ -16,16 +17,20 @@ import {
   setUserApiIgnoredUpdate,
   setUserApiList,
   setUserApiStatus,
+  updateUserApiSourceUrl,
+  updateUserApisFromUrls,
   type UserApiAdapter,
   type UserApiRuntimeApis,
+  type UserApiSource,
 } from '@/core/userApi'
 import { state as userApiState } from '@/store/userApi'
 import BackgroundTimer from 'react-native-background-timer'
 import { fetchData } from './request'
 import { getUserApiList } from '@/utils/data'
-import { openUrl, tipDialog } from '@/utils/tools'
+import { tipDialog, toast } from '@/utils/tools'
 import settingState from '@/store/setting/state'
 import { extractQmcMeta } from '@/core/qmc'
+import { extractQsCencMeta, resolveQsCencUrl } from '@/core/qmc/qsCenc'
 
 const getUpdateAlertSignature = (apiId: string, update: UpdateInfoParams) =>
   `${apiId}\n${update.name || ''}\n${update.log || ''}\n${update.updateUrl || ''}`
@@ -37,6 +42,11 @@ const requestId = () => `request__${Math.random().toString().substring(2)}`
 const MUSIC_URL_REQUEST_TIMEOUT_MS = 45_000
 
 const showUpdateAlert = (apiId: string, { name, log: updateLog, updateUrl }: UpdateInfoParams) => {
+  // 2026-12-04: 老音源（安装时未记录 sourceUrl）会在脚本自己的更新提醒里给出 updateUrl。
+  // 趁这个机会把它记为 sourceUrl，重启后即可自动更新，无需用户手动填写。
+  if (updateUrl && !userApiState.list.find((api) => api.id === apiId)?.sourceUrl) {
+    void updateUserApiSourceUrl(apiId, updateUrl).catch(() => {})
+  }
   if (!name && !updateLog) return
   const message =
     `${global.i18n.t('user_api_update_alert', { name: name || apiId })}\n${updateLog || ''}`.trim()
@@ -50,13 +60,37 @@ const showUpdateAlert = (apiId: string, { name, log: updateLog, updateUrl }: Upd
       text: global.i18n.t('version_btn_ignore'),
       onPress: () => void setUserApiIgnoredUpdate(apiId, signature),
     },
+    {
+      text: global.i18n.t('user_api_btn_auto_update'),
+      onPress: () => {
+        // 2026-12-04: 第三个按钮直接执行单点更新，复用已验证的音源更新链路。
+        void (async () => {
+          try {
+            const api = userApiState.list.find((item) => item.id === apiId)
+            if (!api?.sourceUrl && updateUrl) await updateUserApiSourceUrl(apiId, updateUrl)
+            const { results } = await updateUserApisFromUrls([apiId])
+            const result = results[0]
+            if (!result) return
+            if (result.status === 'updated') {
+              toast(global.i18n.t('user_api_update_done', { name: result.name }))
+            } else if (result.status === 'unchanged') {
+              toast(global.i18n.t('user_api_update_unchanged'))
+            } else if (result.status === 'failed') {
+              toast(`${global.i18n.t('user_api_update_failed')}: ${result.message ?? ''}`)
+            } else {
+              toast(global.i18n.t('user_api_update_no_url'))
+            }
+          } catch (error) {
+            toast(
+              `${global.i18n.t('user_api_update_failed')}: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            )
+          }
+        })()
+      },
+    },
   ]
-  if (updateUrl) {
-    buttons.push({
-      text: global.i18n.t('user_api_update_alert_open_url'),
-      onPress: () => setTimeout(() => void openUrl(updateUrl), 300),
-    })
-  }
   Alert.alert('', message, buttons)
 }
 
@@ -136,7 +170,7 @@ export default async (setting: LX.AppSetting) => {
 
   const createAdapter = (
     apiId: string,
-    source: LX.Source,
+    source: UserApiSource,
     actions: LX.UserApi.UserApiSourceInfoActions[]
   ): UserApiAdapter => {
     const adapter: UserApiAdapter = {}
@@ -145,14 +179,14 @@ export default async (setting: LX.AppSetting) => {
         const requestKey = requestId()
         return {
           canceleFn() {},
-          promise: sendUserApiRequest(
+promise: sendUserApiRequest(
             apiId,
             {
               requestKey,
               data: { source, action: 'musicUrl', info: { type: quality, musicInfo: songInfo } },
             },
             MUSIC_URL_REQUEST_TIMEOUT_MS
-          ).then((response: unknown) => {
+          ).then(async (response: unknown) => {
             if (!response || typeof response !== 'object' || !('data' in response)) {
               throw new Error('invalid plugin response')
             }
@@ -173,12 +207,42 @@ export default async (setting: LX.AppSetting) => {
                 ? qualityValue.type
                 : qualityValue
             const qmcMeta = extractQmcMeta(response) ?? extractQmcMeta(data)
+
+            // 汽水 CENC 加密档（hi_res/spatial）：插件返回 {url, spade_a, format, kid}。
+            // url 是密文 VOD 直链，直接播放会 Error decoding，必须先本地解密。
+            const cencMeta = extractQsCencMeta(data) ?? extractQsCencMeta(response)
+            let playableUrl = data.url
+            if (cencMeta) {
+              log.warn(
+                '[QS][cenc] 检测到加密档 source=' +
+                  source +
+                  ' quality=' +
+                  quality +
+                  ' spade_a_len=' +
+                  cencMeta.spade_a.length
+              )
+              try {
+                playableUrl = await resolveQsCencUrl(data.url, cencMeta)
+                log.warn('[QS][cenc] 加密档已解密 source=' + source + ' quality=' + quality)
+              } catch (err: any) {
+                log.warn(
+                  '[QS][cenc] 加密档解密失败 source=' +
+                    source +
+                    ' quality=' +
+                    quality +
+                    ' reason=' +
+                    (err?.message || 'unknown')
+                )
+                throw err
+              }
+            }
+
             return {
               type: (typeof declared === 'string' ? declared : quality) as LX.Quality,
-              url: data.url,
+              url: playableUrl,
               isQualityFallback: typeof declared !== 'string',
               ekey: qmcMeta?.ekey,
-              format: qmcMeta?.format || undefined,
+              format: qmcMeta?.format || cencMeta?.format || undefined,
             }
           }),
         }
@@ -226,9 +290,11 @@ export default async (setting: LX.AppSetting) => {
     if (!status || !info?.sources) {
       rejectUserApiRuntime(apiId, new Error(errorMessage || 'plugin initialization failed'))
       if (errorMessage && apiId === settingState.setting['common.apiSource']) {
-        void tipDialog({
-          message: `${global.i18n.t('user_api__init_failed_alert', { name: info?.name || apiId })}\n${errorMessage}`,
-          btnText: global.i18n.t('ok'),
+        onAppLaunched(() => {
+          void tipDialog({
+            message: `${global.i18n.t('user_api__init_failed_alert', { name: info?.name || apiId })}\n${errorMessage}`,
+            btnText: global.i18n.t('ok'),
+          })
         })
       }
       if (apiId !== settingState.setting['common.apiSource']) {
@@ -244,7 +310,11 @@ export default async (setting: LX.AppSetting) => {
     const qualityList: LX.QualityList = {}
     for (const [source, sourceInfo] of Object.entries(info.sources)) {
       if (sourceInfo.type !== 'music') continue
-      apis[source as LX.Source] = createAdapter(apiId, source as LX.Source, sourceInfo.actions)
+      apis[source as UserApiSource] = createAdapter(
+        apiId,
+        source as UserApiSource,
+        sourceInfo.actions
+      )
       qualityList[source as LX.Source] = sourceInfo.qualitys
     }
     registerUserApiRuntime(apiId, apis, qualityList)
@@ -266,7 +336,7 @@ export default async (setting: LX.AppSetting) => {
         cancelRequest(event.data)
         break
       case 'showUpdateAlert':
-        void showUpdateAlert(event.apiId, event.data)
+        onAppLaunched(() => showUpdateAlert(event.apiId, event.data))
         break
       case 'log':
         break
@@ -275,6 +345,16 @@ export default async (setting: LX.AppSetting) => {
 
   const list = await getUserApiList()
   setUserApiList(list)
+  // 2026-12-03: 启动时对勾选了"自动更新"且记录了 sourceUrl 的音源做静默批量更新
+  // （参考 Q-music）。失败静默：单个音源更新失败不影响启动，也不弹窗打扰。
+  const autoIds = list.filter((api) => api.autoUpdate && api.sourceUrl).map((api) => api.id)
+  if (autoIds.length) {
+    void updateUserApisFromUrls(autoIds)
+      .then(({ summary }) => {
+        if (summary.updated > 0) log.info(`user_api auto update: ${summary.updated} updated`)
+      })
+      .catch(() => {})
+  }
   const configuredApiIds = new Set<string>([setting['common.apiSource']])
   if (setting['common.apiSourceMode'] === 'platform') {
     if (supportsMultiUserApi) {

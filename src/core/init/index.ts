@@ -1,17 +1,13 @@
+import { initializePlaybackForHome, startForegroundAutoPlay } from './playback'
 import { StatusBar } from 'react-native'
-import { initSetting, setStatusbarHeight } from '@/core/common'
+import { setStatusbarHeight } from '@/core/common'
 import { showPactModal } from '@/navigation'
-import registerPlaybackService from '@/plugins/player/service'
 import initTheme from './theme'
-import initI18n from './i18n'
-import initUserApi from './userApi'
-import initPlayer from './player'
 import dataInit from './dataInit'
 import initSync from './sync'
 import initCommonState from './common'
 import initUiMode from './uiMode'
 import { initDeeplink } from './deeplink'
-import { setApiSource } from '@/core/apiSource'
 import commonActions from '@/store/common/action'
 import settingState from '@/store/setting/state'
 import { checkUpdate } from '@/core/version'
@@ -24,7 +20,6 @@ import { cheatTip } from '@/utils/tools'
 import * as networkLyric from '@/core/networkLyric'
 import { searchLog, playerLog } from '@/utils/log'
 import { fixCorruptedSourceFields } from '@/config/migrate'
-import { initPlatformAccounts } from '@/core/platformAccount'
 
 let isFirstPush = true
 const handlePushedHomeScreen = async () => {
@@ -68,32 +63,35 @@ const handlePushedHomeScreen = async () => {
   networkLyric.init()
 }
 
+type InitResult = {
+  handlePushedHomeScreen: () => Promise<void>
+  retryPlayback: boolean
+}
+
 let isInited = false
-const initApp = async (): Promise<() => Promise<void>> => {
-  if (isInited) return handlePushedHomeScreen
+const initApp = async (): Promise<InitResult> => {
+  const { setting, restored, restoreFailure, restoreCancelled } = await initializePlaybackForHome()
+  const retryPlayback = Boolean(restoreFailure || restoreCancelled)
+  if (isInited) {
+    if (restored && setting['player.startupAutoPlay']) startForegroundAutoPlay()
+    return { handlePushedHomeScreen, retryPlayback }
+  }
   bootLog('Initing...')
   commonActions.setFontSize(global.lx.fontSize)
   bootLog('Font size changed.')
-  const setting = await initSetting()
-  bootLog('Setting inited.')
-
-  global.lx.isEnableLog = setting['common.isEnableLog'] ?? true
-  global.lx.isEnableAccountLog = setting['common.isEnableAccountLog'] ?? false
-  global.lx.isEnablePlayerLog = setting['common.isEnablePlayerLog'] ?? false
-  global.lx.isEnableSearchLog = setting['common.isEnableSearchLog'] ?? false
-  global.lx.isEnableSyncLog = setting['common.isEnableSyncLog'] ?? false
-  global.lx.isEnableXiaoaiLog = setting['common.isEnableXiaoaiLog'] ?? false
-  bootLog('Log state restored.')
-  void initPlatformAccounts()
-  bootLog('Platform account status check started.')
-
+  await initUiMode()
+  const {
+    shouldLockLandscape,
+    applyLandscapeOrientation,
+  } = require('@/utils/landscape') as {
+    shouldLockLandscape: () => boolean
+    applyLandscapeOrientation: () => boolean
+  }
+  applyLandscapeOrientation()
   const { Navigation } = require('react-native-navigation')
-  const lockLandscape = setting['common.lockLandscape']
-  const { setScreenOrientation } = require('@/utils/nativeModules/utils')
-  setScreenOrientation(lockLandscape ? 'landscape' : 'auto')
   Navigation.setDefaultOptions({
     layout: {
-      orientation: ['portrait', 'landscape'],
+      orientation: shouldLockLandscape() ? ['landscape'] : [],
     },
   })
 
@@ -104,16 +102,8 @@ const initApp = async (): Promise<() => Promise<void>> => {
   }
   bootLog('Statusbar height restored.')
 
-  await Promise.all([initTheme(setting), initI18n(setting), initUserApi(setting), initUiMode()])
-  bootLog('Theme, I18n, UserApi inited.')
-
-  setApiSource(setting['common.apiSource'])
-  bootLog('Api inited.')
-
-  registerPlaybackService()
-  bootLog('Playback Service Registered.')
-  await initPlayer(setting)
-  bootLog('Player inited.')
+  await Promise.all([initTheme(setting)])
+  if (restored && setting['player.startupAutoPlay']) startForegroundAutoPlay()
   await dataInit(setting)
   bootLog('Data inited.')
   bootLog('Fix corrupted source fields start.')
@@ -163,9 +153,9 @@ const initApp = async (): Promise<() => Promise<void>> => {
     }
   }
 
-  isInited ||= true
+  isInited = true
 
-  return handlePushedHomeScreen
+  return { handlePushedHomeScreen, retryPlayback }
 }
 
 /**
@@ -173,14 +163,23 @@ const initApp = async (): Promise<() => Promise<void>> => {
  * callers must share one initialization; running it twice used to rebuild the
  * player and list stores concurrently and could lose the first run's data.
  */
-let initPromise: Promise<() => Promise<void>> | null = null
+let initPromise: Promise<InitResult> | null = null
 
-export default (): Promise<() => Promise<void>> => {
+export default (): Promise<InitResult> => {
   if (!initPromise) {
-    initPromise = initApp().catch((err) => {
-      initPromise = null
+    const attempt = initApp().catch((err) => {
+      if (initPromise === attempt) initPromise = null
       throw err
     })
+    initPromise = attempt
+    void attempt
+      .then((result) => {
+        // A failed/cancelled restore must retry on the next Activity launch, as
+        // the upstream entry expects; keep a successful init cached so headless
+        // boot and the UI never initialize the core twice.
+        if (initPromise === attempt && result.retryPlayback) initPromise = null
+      })
+      .catch(() => {})
   }
   return initPromise
 }

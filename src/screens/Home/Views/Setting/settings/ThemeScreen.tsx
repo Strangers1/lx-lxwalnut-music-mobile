@@ -13,7 +13,9 @@ import BottomPlayerOpacity from './Theme/BottomPlayerOpacity'
 import BottomPlayerRadius from './Theme/BottomPlayerRadius'
 import FollowCarWithTheme from './Theme/FollowCarWithTheme'
 import FollowSunTheme from './Theme/FollowSunTheme'
+import SearchTipOpacity from './Theme/SearchTipOpacity'
 import HideNavigationBar from './Basic/HideNavigationBar'
+import ImmersiveFullscreen from './Basic/ImmersiveFullscreen'
 import { isCarWithKuwo } from '@/utils/nativeModules/carWith'
 
 const isKuwo = isCarWithKuwo()
@@ -26,6 +28,7 @@ export default memo(() => {
     <Section title={t('setting_theme')} showTitle={!isFlatPage}>
       <Theme />
       <HideNavigationBar />
+      <ImmersiveFullscreen />
       <IsDarkTheme />
       <IsFontShadow />
       <IsLandscapeStretch />
@@ -37,6 +40,7 @@ export default memo(() => {
       <CustomBg />
       <BottomPlayerOpacity />
       <BottomPlayerRadius />
+      <SearchTipOpacity />
     </Section>
   )
 })

@@ -21,9 +21,9 @@
 > - 同步、备份等数据功能仍属实验性，升级或迁移前请自行备份列表与设置。
 > - 音源接口由第三方提供，可用性与合法性由使用者自行判断，请勿用于商业用途。
 
-## 分支特性
+## 分支特性（上游 WalnutBai 原有功能）
 
-只列本仓库在上游之上新增或重做的部分。
+只列上游仓库在本仓库中的功能，**不包含下方「本 Fork 本地改动」**。
 
 1. **平台拓展**：在 LX-N 原有的基础上扩展到 QQ音乐与酷狗。
 2. **插件**：插件数量上限提高到 100，支持按单平台单独选择插件，支持导出插件，插件音源测试。
@@ -33,16 +33,33 @@
 6. **听歌识曲**：新增网易云与酷狗两套识曲界面。
 7. **播放策略**：为播放增加播放策略。
 
+---
+
+## 本 Fork 本地改动（Strangers1）
+
+本仓库 fork 自 [WalnutBai/lx-lxwalnut-music-mobile](https://github.com/WalnutBai/lx-lxwalnut-music-mobile)，在保留上游全部功能的基础上合入了本地增强。合并基线为上游 `master@0f148df`，本地代码基于上游 `ce73f5f` 演进；合并时遇到的冲突均按「保留双方能力」处理（例如 `init` 同时保留上游 `InitResult` 重试结构与本地并发去重、`qs` 主进程超时保留上游 120 秒并兼容本地请求超时、`ThemeScreen` 同时保留 CarWith 主题跟随与上游提示透明度/沉浸式设置、`service.ts` 同时保留上游冷启动外部控制与 CarWith MediaSession）。
+
+以下功能**仅在 Strangers1 的 fork 中提供**，与上游原有功能区分：
+
+1. **「我的」页面歌单合并**：将原来的「自建歌单」「收藏歌单」两个 Tab 合并为「歌单」直接展示全部歌单，按「自建歌单」→「收藏歌单」顺序排列并显示分组标题与数量；某个分组为空时不显示该分组；网易云保留「专辑」「歌手」Tab，QQ 保留「专辑」Tab。
+2. **CarWith / QQ 音乐车机适配（v26.12.06l）**：支持无头启动、CarWith 外接屏尺寸与横屏布局、CarWith 亮暗/日出日落主题跟随、小爱卡片打开 App、退出后通知撤销、车机歌词逐字压平与镜像行去重；QQ 版包名为 `com.tencent.qqmusic`，构建需传 `-Pcarwith=true`。该部分源自本地增量源码包 `carwith-qq-v26.12.06l-source/`（保留在仓库中作为离线参考，不参与 TypeScript 检查）。
+3. **WebDAV 双端同步对齐与稳定性修复**：与桌面端 `lx-netease-music-desktop` 对齐同步范围与合并逻辑，降低同步过程中出现白屏的概率；桌面歌词等双端不一致的本地设置不参与同步，改为两端各自存储。
+4. **母带等高音质播放修复**：修复全局音质设为「母带」时长时间加载后退回 128k 的问题；保留本地新增的 `MUSIC_URL_REQUEST_TIMEOUT_MS` 请求超时与 `QS_MAIN_PROCESS_TIMEOUT_SEC` 主进程超时，适配高音质解析耗时。
+5. **音源接口预加载与构建补丁**：新增 `user-api-preload.js`、本地媒体元数据补丁脚本、QMC/Qs CENC 解码相关原生代码及 `scripts/autotest` 下新增的回归测试，用于验证上述本地改动在合并上游后的行为。
+
+> 本地改动合并后已执行 `npm ci` 与 `npm run test:unit`（293 项全部通过）；上游的测试 mock 仅做了最小补充，以匹配本地新增的 CarWith/播放器模块。项目原有 `tsc` 历史类型错误较多（全局 `lx` 声明、第三方组件类型等，与本次合并无关），本轮新增/修改的页面文件未引入新的类型错误。
+
 ## 仓库关系
 
 ```text
 lyswhut/lx-music-mobile                  原版，仅网易云单平台
    └── souvenp/lx-netease-music-mobile   Fork，本仓库的直接上游
-          └── WalnutBai/lx-lxwalnut-music-mobile   本仓库
+          └── WalnutBai/lx-lxwalnut-music-mobile   上游
+                 └── Strangers1/lx-lxwalnut-music-mobile   本 fork（本地改动 + 持续合并上游）
 ```
 
-- **源码、Issue、PR、安装包都在本仓库**：安装包由 Actions 手动触发构建后发布到 [Releases](https://github.com/WalnutBai/lx-lxwalnut-music-mobile/releases)
-- **默认分支是 `master`**，功能与修复直接向它提交 PR
+- **本 fork 仓库**：<https://github.com/Strangers1/lx-lxwalnut-music-mobile>，默认分支 `master`；上游最新改动会持续合并到本 fork
+- **上游源码、Issue、PR、安装包**：安装包由 Actions 手动触发构建后发布到 [上游 Releases](https://github.com/WalnutBai/lx-lxwalnut-music-mobile/releases)
 - 两个上游的文档、常见问题与音源格式说明同样适用，通用问题建议先查原版文档
 
 ## 快速开始

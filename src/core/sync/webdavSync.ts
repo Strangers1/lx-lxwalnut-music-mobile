@@ -191,6 +191,7 @@ global.state_event.on('configUpdated', (keys: Array<keyof LX.AppSetting>) => {
     if (
       keyName === 'common.wy_cookie' ||
       keyName === 'common.tx_cookie' ||
+      keyName === 'common.tx_cookie_source' ||
       keyName === 'common.kg_cookie' ||
       keyName === 'common.xiaomi_cookie' ||
       keyName === 'common.xiaomi_service_token' ||

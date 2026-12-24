@@ -18,6 +18,7 @@ global.lx = {
     isIniting: false,
   },
   isCarMode: false,
+  isLandscapeEnvironment: false,
 
   playerError: false,
   restorePlayInfo: null,
@@ -39,7 +40,8 @@ global.lx = {
 
   gettingUrlId: '',
 
-  qualityList: {},
+  // qs 有内置取流，即使没装插件也应有音质表
+  qualityList: { qs: ['320k', '128k'] },
   apis: {},
   apiInitPromise: [Promise.resolve(false), true, () => {}],
 

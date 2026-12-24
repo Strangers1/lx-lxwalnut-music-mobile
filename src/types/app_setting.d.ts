@@ -6,7 +6,7 @@ declare global {
     type AddMusicLocationType = 'top' | 'bottom'
     type DownloadFileNameFormat = '歌名 - 歌手' | '歌手 - 歌名' | '歌名'
     type OnlineModuleKey = 'home' | 'songlist' | 'leaderboard' | 'search'
-    type OnlinePlatformId = OnlineSource | 'bilibili'
+    type OnlinePlatformId = OnlineSource | 'bilibili' | 'qs'
     type OnlinePlatformVisibility = Partial<
       Record<OnlinePlatformId, Partial<Record<OnlineModuleKey, boolean>>>
     >
@@ -49,7 +49,8 @@ declare global {
        */
       'common.apiSource': string
       'common.apiSourceMode': 'global' | 'platform'
-      'common.apiSourceBySource': Partial<Record<LX.OnlineSource, string>>
+      // qs 也能单独固定插件（插件取流），所以这里不只 LX.OnlineSource
+      'common.apiSourceBySource': Partial<Record<LX.OnlineSource | 'qs', string>>
 
       'common.shareType': 'system' | 'clipboard'
 
@@ -90,6 +91,7 @@ declare global {
       'common.wy_cookie': string
       'common.wy_serpapi_key': string
       'common.tx_cookie': string
+      'common.tx_cookie_source': '' | 'web' | 'native'
       'common.kg_cookie': string
       'common.xiaomusic_did': string
       'common.xiaomusic_last_url': string
@@ -114,8 +116,11 @@ declare global {
 
       'common.lockLandscape': boolean
 
+      'common.autoLandscapeOnCar': boolean
+
       'common.hideNavigationBar': boolean
       'common.hideStatusBar': boolean
+      'common.immersiveFullscreen': boolean
 
       'playStats.minListenSeconds': number
       'playStats.enableOnline': boolean
@@ -129,6 +134,7 @@ declare global {
       'common.isEnableSyncLog': boolean
       'common.isEnableXiaoaiLog': boolean
       'common.isEnablePluginLog': boolean
+      'common.isEnableCarLog': boolean
       'player.isEnableAudioFxLog': boolean
 
       'common.navStatus': Partial<Record<SidebarToggleId, boolean>>
@@ -163,6 +169,8 @@ declare global {
       'theme.bottomPlayerBgOpacity': number
 
       'theme.bottomPlayerBgRadius': number
+
+      'theme.searchTipOpacity': number
 
       'theme.fontShadow': boolean
 

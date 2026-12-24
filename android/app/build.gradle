@@ -268,9 +268,10 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
-    // MediaBrowserServiceCompat for the CarWith voice-search shim. Same
+// MediaBrowserServiceCompat for the CarWith voice-search shim. Same
     // version as the RNTP module so the MediaSessionCompat token types match.
     implementation 'androidx.media:media:1.7.0'
+    implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
     if (System.getenv("NO_FLIPPER") != "1") {
         implementation("com.facebook.react:flipper-integration")
     }

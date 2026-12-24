@@ -62,16 +62,20 @@ export default memo(
     useEffect(() => {
       const subscription = Dimensions.addEventListener('change', () => {
         dimensionsChangedRef.current = true
-        // While projected onto CarWith the phone screen must not overwrite the
+// While projected onto CarWith the phone screen must not overwrite the
         // car window size owned by windowSizeTools' ActiveWindowChanged feed.
         if (hasExternalWindow()) return
+        // 投屏到车机外接屏时，screen 是手机物理屏(恒竖)，window 才是 APP
+        // 实际所在的横屏窗口。以 window 为准，否则方向切换被漏掉。
+        const win = Dimensions.get('window')
         const screen = Dimensions.get('screen')
+        const target = win.width && win.height ? win : screen
         const current = windowSizeTools.getSize()
-        if (!screen.width || !screen.height || !current.width || !current.height) return
+        if (!target.width || !target.height || !current.width || !current.height) return
         const wasHorizontal = current.width / current.height > HORIZONTAL_RATIO
-        const nowHorizontal = screen.width / screen.height > HORIZONTAL_RATIO
+        const nowHorizontal = target.width / target.height > HORIZONTAL_RATIO
         if (wasHorizontal === nowHorizontal) return
-        windowSizeTools.setWindowSize(screen.width, screen.height)
+        windowSizeTools.setWindowSize(target.width, target.height)
       })
 
       const handleSettingUpdate = (keys: Array<keyof LX.AppSetting>) => {

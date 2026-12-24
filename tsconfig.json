@@ -9,5 +9,5 @@
       "@/*": ["src/*"]
     }
   },
-  "exclude": ["node_modules", "build", "dist", "docs"]
+  "exclude": ["node_modules", "build", "dist", "docs", "carwith-qq-v26.12.06l-source"]
 }

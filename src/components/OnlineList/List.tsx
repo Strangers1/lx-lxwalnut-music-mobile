@@ -65,6 +65,8 @@ export interface ListProps {
   playListOnPress?: boolean
   playingId?: string | null
   listId?: string
+  onLike?: (item: LX.Music.MusicInfoOnline) => void
+  favoriteRowsSource?: 'wy' | 'tx' | 'kg'
   /** Playlist identity, used for long-press locating only (`listId` may be a UI sentinel
    *  such as `search` / `album`) */
   locateListId?: string
@@ -80,6 +82,7 @@ export interface ListType {
   setList: (list: LX.Music.MusicInfoOnline[], isAppend: boolean, showSource: boolean) => void
   getList: () => LX.Music.MusicInfoOnline[]
   setStatus: (val: Status) => void
+  deferAutoLoadMore: () => void
   scrollToInfo: (info: LX.Music.MusicInfoOnline) => void
   scrollToTop: (animated?: boolean) => void
 }
@@ -96,6 +99,8 @@ const List = forwardRef<ListType, ListProps>(
       onEnterSelection,
       onRefresh,
       listId,
+      onLike,
+      favoriteRowsSource,
       locateListId,
       onLoadMore,
       onPlayList,
@@ -144,6 +149,7 @@ const List = forwardRef<ListType, ListProps>(
     )
     const instanceIdRef = useRef(++onlineListInstanceCounter)
 
+    const deferredLoadMore = useRef<'wait' | 'drag' | null>(null)
     useImperativeHandle(ref, () => ({
       setList(list, isAppend, showSource) {
         setCurrentList(list)
@@ -155,6 +161,9 @@ const List = forwardRef<ListType, ListProps>(
       },
       setStatus(val) {
         setStatus(val)
+      },
+      deferAutoLoadMore() {
+        deferredLoadMore.current = 'wait'
       },
       scrollToInfo(info) {
         const index = currentList.findIndex((item) => item.id === info.id)
@@ -225,7 +234,10 @@ const List = forwardRef<ListType, ListProps>(
       }
     }, [])
 
-    const handlePress = (item: LX.Music.MusicInfoOnline, index: number) => {
+    // 真实实现存 ref，传给 memo'd ListItem 的 wrapper 引用恒定：
+    // 否则这两个函数每次渲染新建，浅比较失效 → 滚动时所有可见项全量重渲染。
+    const pressImplRef = useRef<(item: LX.Music.MusicInfoOnline, index: number) => void>(() => {})
+    pressImplRef.current = (item, index) => {
       requestAnimationFrame(() => {
         if (checkHomePagerIdle && !global.lx.homePagerIdle) return
         if (selectionMode) {
@@ -239,17 +251,28 @@ const List = forwardRef<ListType, ListProps>(
         }
       })
     }
-
-    const handleLongPress = (item: LX.Music.MusicInfoOnline, index: number) => {
+    const longPressImplRef = useRef<(item: LX.Music.MusicInfoOnline, index: number) => void>(
+      () => {}
+    )
+    longPressImplRef.current = (item, index) => {
       if (selectionMode) {
         onToggleSelection?.(item, index)
         return
       }
       onEnterSelection?.(item, index)
     }
+    const handlePress = useCallback(
+      (item: LX.Music.MusicInfoOnline, index: number) => pressImplRef.current(item, index),
+      []
+    )
+    const handleLongPress = useCallback(
+      (item: LX.Music.MusicInfoOnline, index: number) => longPressImplRef.current(item, index),
+      []
+    )
 
     const handleLoadMore = () => {
-      if (status != 'idle') return
+      if (status != 'idle' || deferredLoadMore.current === 'wait') return
+      deferredLoadMore.current = null
       onLoadMore()
     }
 
@@ -259,6 +282,8 @@ const List = forwardRef<ListType, ListProps>(
           item={item}
           index={index}
           listId={listId}
+          onLike={onLike}
+          likedInFavorites={favoriteRowsSource === item.source}
           showSource={showSource}
           onPress={handlePress}
           onLongPress={handleLongPress}
@@ -366,7 +391,14 @@ const List = forwardRef<ListType, ListProps>(
     }, [onLoadMore, status, selectionMode, ListFooterComponent])
 
     const handleScrollBeginDrag = () => {
+      if (deferredLoadMore.current === 'wait') deferredLoadMore.current = 'drag'
       if (listId !== 'search') Keyboard.dismiss()
+    }
+    const handleScroll: FlatListType['onScroll'] = (event) => {
+      onScroll?.(event)
+      if (deferredLoadMore.current !== 'drag') return
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
+      if (contentSize.height - contentOffset.y <= layoutMeasurement.height * 1.5) handleLoadMore()
     }
 
     return (
@@ -387,7 +419,7 @@ const List = forwardRef<ListType, ListProps>(
           keyExtractor={getkey}
           getItemLayout={getItemLayout}
           onScrollBeginDrag={handleScrollBeginDrag}
-          onScroll={onScroll}
+          onScroll={handleScroll}
           onLayout={handleListLayout}
           scrollEventThrottle={16}
           // onRefresh={onRefresh}

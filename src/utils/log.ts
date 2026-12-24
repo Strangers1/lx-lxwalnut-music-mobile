@@ -6,6 +6,7 @@ import {
   writeFile,
   readFile,
   stat,
+  externalStorageDirectoryPath,
 } from '@/utils/fs'
 import RNFS from 'react-native-fs'
 import settingState from '@/store/setting/state'
@@ -30,6 +31,7 @@ export const LOG_SOURCE = {
   XIAOAI: 'XIAOAI',
   AUDIOFX: 'AUDIOFX',
   PLUGIN: 'PLUGIN',
+  CAR: 'CAR',
   LOCAL: 'LOCAL',
   DOWNLOAD: 'DOWNLOAD',
   LYRIC: 'LYRIC',
@@ -85,6 +87,7 @@ const SOURCE_SETTING: Partial<Record<LogSource, string>> = {
   SEARCH: 'common.isEnableSearchLog',
   SYNC: 'common.isEnableSyncLog',
   PLUGIN: 'common.isEnablePluginLog',
+  CAR: 'common.isEnableCarLog',
 }
 
 export const devLog = (...args: unknown[]) => {
@@ -273,7 +276,9 @@ const emit = (type: LogType, source: LogSource, msgs: unknown[], fallbackTag = D
   if (!isTag && raw.startsWith('%c')) return
   const resolved = resolveHead(raw, source, isTag ? head.trim() : fallbackTag, !isTag)
   if (!isOptionalLogEnabled(resolved.source)) return
-  if (type === 'INFO' && !isEvidenceInfo(resolved.text)) return
+  // 车机投屏诊断日志需要全量保留（含 env / reconcile / 尺寸同步等状态行），
+  // 不受通用 INFO 证据关键词过滤影响，否则关键的状态轨迹会被丢弃。
+  if (type === 'INFO' && resolved.source !== 'CAR' && !isEvidenceInfo(resolved.text)) return
   append(type, `[${resolved.source}][${resolved.tag}]${resolved.text ? ' ' + resolved.text : ''}`)
 }
 
@@ -296,6 +301,7 @@ export const createLog = (source: LogSource, tag = DEFAULT_TAG): LogWriter => ({
 })
 
 export const log = createLog(LOG_SOURCE.APP)
+export const carLog = createLog(LOG_SOURCE.CAR, 'cast')
 
 export const playerLog = createLog(LOG_SOURCE.PLAYER, 'player')
 export const preloadLog = createLog(LOG_SOURCE.PRELOAD, 'preload')
@@ -322,6 +328,27 @@ export const getLogs = async () => {
 }
 
 export const clearLogs = async () => unlink(logPath).then(async () => writeFile(logPath, ''))
+
+// 把完整日志导出成一个 .log 文件到 Download 目录，返回绝对路径。
+// 用 RNFS 的 DownloadDirectoryPath（公共目录），用户可在文件管理器直接取到。
+export const exportLogs = async (): Promise<string> => {
+  const text = await getLogs()
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+    now.getHours()
+  )}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  let dir: string
+  try {
+    dir = RNFS.DownloadDirectoryPath
+  } catch {
+    dir = externalStorageDirectoryPath
+  }
+  await RNFS.mkdir(dir).catch(() => {})
+  const outPath = `${dir}/lx-log-${stamp}.log`
+  await RNFS.writeFile(outPath, text || '(empty)', 'utf8')
+  return outPath
+}
 
 export const getSourceTestLogs = async () => readFile(sourceTestLogPath)
 

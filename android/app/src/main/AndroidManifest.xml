@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -374,6 +374,13 @@
       </provider>
 
       <!-- Music Widget -->
+      <!-- The media-button receiver starts the private playback service. -->
+      <service android:name="com.guichaguri.trackplayer.service.MusicService"
+        android:exported="false" android:foregroundServiceType="mediaPlayback"
+        tools:replace="android:exported" />
+
+      <receiver android:name=".widget.WidgetPlaybackReceiver" android:exported="false" />
+
       <receiver
         android:name=".widget.MusicWidgetProvider"
         android:exported="true">
@@ -381,9 +388,6 @@
           <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
         </intent-filter>
         <intent-filter>
-          <action android:name="com.lxwalnut.music.mobile.widget.PLAY_PAUSE" />
-          <action android:name="com.lxwalnut.music.mobile.widget.PREV" />
-          <action android:name="com.lxwalnut.music.mobile.widget.NEXT" />
           <action android:name="com.lxwalnut.music.mobile.widget.UPDATE" />
         </intent-filter>
         <meta-data
@@ -399,9 +403,6 @@
           <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
         </intent-filter>
         <intent-filter>
-          <action android:name="com.lxwalnut.music.mobile.widget.PLAY_PAUSE" />
-          <action android:name="com.lxwalnut.music.mobile.widget.PREV" />
-          <action android:name="com.lxwalnut.music.mobile.widget.NEXT" />
           <action android:name="com.lxwalnut.music.mobile.widget.UPDATE" />
         </intent-filter>
         <meta-data

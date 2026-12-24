@@ -1,3 +1,5 @@
+import { isExternalPlaybackControl } from '@/core/init/playback'
+import { setProgress as setRestoredProgress } from './progress'
 import {
   isInitialized,
   initial as playerInitial,
@@ -61,9 +63,14 @@ const setPlayIntent = (val: boolean) => {
 }
 export const getPlayIntent = () => playIntent
 
+let trackChangeStartedAt = 0
 let lastResolvedUrl = ''
 let lastResolvedMusicId = ''
 let lastResolvedQuality = ''
+export const getTrackChangeStartedAt = () => trackChangeStartedAt
+export const clearTrackChangeStart = () => {
+  trackChangeStartedAt = 0
+}
 
 const RELAY_SOURCE_LABELS: Record<LX.OnlineSource, string> = {
   kw: '酷我',
@@ -477,6 +484,13 @@ const getMusicPlayUrl = async (
       ? await getOfflineCachedUrl(musicInfo, offlineReqQuality)
       : null
     if (offlineCached) {
+      const offlineMusicInfo = 'progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo
+      console.log('CACHE_TRACE#4 OFFLINE_CACHE event=hit action=play_local_simple_cache', {
+        songId: offlineMusicInfo.id,
+        source: offlineMusicInfo.source,
+        quality: offlineCached.quality,
+        url: offlineCached.url,
+      })
       setStatusText('离线播放（已缓存音频）')
       return {
         url: offlineCached.url,
@@ -508,17 +522,27 @@ const getMusicPlayUrl = async (
     actualSource: null,
   }
 
-  if (isCloudDriveMusic || !/^https?:\/\//i.test(url)) {
-    if (!isCloudDriveMusic) {
-      console.log(`LOCAL_PLAYBACK event=direct_local_file action=skip_url_validation`)
-    }
-    return result
-  }
-
   const requestedQuality = getPlayQuality(
     selectedQuality,
     resolvedMusicInfo as LX.Music.MusicInfoOnline
   )
+
+  if (isCloudDriveMusic || !/^https?:\/\//i.test(url)) {
+    if (!isCloudDriveMusic) {
+      console.log(`LOCAL_PLAYBACK event=direct_local_file action=skip_url_validation`)
+    }
+    // 本地/云盘/解密后的 file:// 音频不走 HTTP 验证。这里必须把实际音质一并返回，
+    // 否则 setMusicUrl 只能用 playerState.playQuality（切音质/失败策略可能已改过它），
+    // 导致播放页音质标签与实际播放的档位不一致（用户反馈“降级播放但标签没同步回调”）。
+    // 汽水 CENC 解密产物、下载缓存都是按 requestedQuality 取流/解密的，实际音质即请求音质。
+    return {
+      ...result,
+      requestedQuality,
+      actualQuality: requestedQuality,
+      qualityConfidence: 'confirmed',
+    } as MusicPlayUrlResult
+  }
+
   const qualitySizes = (resolvedMusicInfo as LX.Music.MusicInfoOnline).meta?._qualitys || {}
   // Cloud-drive files carry arbitrary names (`*.data`), the extension says nothing about the audio format.
   if (isWyCloud) console.log('WY_CLOUD event=validate skip_format_check=true reason=cloud_file')
@@ -654,6 +678,9 @@ export const setMusicUrl = (
       resolved.actualQuality && QUALITY_RANK.includes(resolved.actualQuality as LX.Quality)
         ? resolved.actualQuality
         : (playerState.playQuality as LX.Quality)
+    console.log(
+      `QUALITY_DIAG#A event=final_ui_quality actual=${finalActualQuality} raw=${resolved.actualQuality} requested=${resolved.requestedQuality} preferred=${playerState.playQuality}`
+    )
     return {
       ...resolved,
       actualQuality: finalActualQuality,
@@ -676,6 +703,9 @@ export const setMusicUrl = (
         result.actualQuality && QUALITY_RANK.includes(result.actualQuality as LX.Quality)
           ? (result.actualQuality as LX.Quality)
           : (result.requestedQuality ?? (playerState.playQuality as LX.Quality))
+      console.log(
+        `QUALITY_DIAG#B event=record_quality effective=${effectiveQuality} raw=${result.actualQuality} requested=${result.requestedQuality} preferred=${playerState.playQuality}`
+      )
       if (playerState.playQuality !== effectiveQuality) {
         playerAction.setPlayQuality(effectiveQuality)
       }
@@ -693,7 +723,14 @@ export const setMusicUrl = (
           `WY_CLOUD event=play_submit song="${originalMusicInfo.name}" id=${originalMusicInfo.id} url=${result.url}`
         )
       }
-      setResource(result.musicInfo, result.url, playerState.progress.nowPlayTime)
+      if (__DEV__ && trackChangeStartedAt) {
+        console.log(
+          `PLAYER_TRACE event=url_ready gap_ms=${Date.now() - trackChangeStartedAt} song_id=${musicInfo.id} source=${originalMusicInfo.source}`
+        )
+      }
+      setResource(result.musicInfo, result.url, playerState.progress.nowPlayTime, () => (
+        getPlayIntent() && playerState.playMusicInfo.musicInfo?.id === musicInfo.id
+      ))
       if (settingState.setting['player.enableCacheValidation']) {
         recordOfflineUrl(musicInfo, result.url, effectiveQuality)
       } else {
@@ -701,6 +738,17 @@ export const setMusicUrl = (
           `OFFLINE_CACHE event=record_skipped reason=cache_disabled song_id=${musicInfo.id} source=${originalMusicInfo.source}`
         )
       }
+      console.log(
+        `CACHE_TRACE#2 event=submit_play_url song_id=${musicInfo.id} source=${originalMusicInfo.source} quality=${effectiveQuality} url=${result.url}`
+      )
+      setTimeout(() => {
+        void isCached(result.url).then((ok: boolean) => {
+          console.log(
+            `CACHE_TRACE#3 event=cache_lookup_after_playback song_id=${musicInfo.id} is_cached=${ok}`
+          )
+        })
+      }, 15_000)
+
       preloadLog.info(`Current song URL ready, triggering preload`)
       startPreload()
     })
@@ -743,6 +791,9 @@ const buildLyricFailedState = (isNoLyric: boolean) => ({
 const isNoLyricError = (err: unknown): boolean =>
   err instanceof Error && err.message === NO_LYRIC_ERROR_MESSAGE
 
+// 与 src/plugins/lyricWord.ts 的逐字歌词强制标记保持一致
+const FORCE_WORD_LYRIC_TAG = '[lx:force-word]'
+
 const buildLyricState = (musicInfo: LX.Player.PlayMusic, lyricInfo: LX.Player.LyricInfo) => {
   let lrc = normalizeLyricText(lyricInfo.lyric, lyricInfo.tlyric)
   let placeholderApplied = lrc === PURE_MUSIC_LYRIC
@@ -765,16 +816,25 @@ const buildLyricState = (musicInfo: LX.Player.PlayMusic, lyricInfo: LX.Player.Ly
       )
     }
   }
+  const normalizedLxlrc = placeholderApplied ? '' : normalizeLyricTimeTags(lyricInfo.lxlyric)
+  // 酷狗/酷我/QQ 等内置音源会返回真实的逐字歌词(lxlyric)，但逐字歌词开关默认关闭，
+  // 判定条件 shouldShowWordLyric = isWordLyricEnabled || isCurrentWordLyricForced()，
+  // 导致有逐字数据时仍按逐行显示。既然音源已提供逐字数据，就注入 force 标记强制逐字，
+  // 让「逐字歌词」恢复为逐字显示（开关只影响没有逐字数据、需要客户端自己造逐字的场景）。
+  const forcedLxlrc =
+    normalizedLxlrc && !normalizedLxlrc.startsWith(FORCE_WORD_LYRIC_TAG)
+      ? `${FORCE_WORD_LYRIC_TAG}\n${normalizedLxlrc}`
+      : normalizedLxlrc
   return {
     lrc,
     tlrc: placeholderApplied ? '' : normalizeLyricTimeTags(lyricInfo.tlyric),
-    lxlrc: placeholderApplied ? '' : normalizeLyricTimeTags(lyricInfo.lxlyric),
+    lxlrc: forcedLxlrc,
     rlrc: placeholderApplied ? '' : normalizeLyricTimeTags(lyricInfo.rlyric),
     rawlrc: lyricInfo.rawlrcInfo.lyric,
   }
 }
 
-const handleRestorePlay = async (restorePlayInfo: LX.Player.SavedPlayInfo) => {
+const handleRestorePlay = async (restorePlayInfo: LX.Player.SavedPlayInfo, isCurrent: () => boolean) => {
   const musicInfo = playerState.playMusicInfo.musicInfo
   if (!musicInfo) return
 
@@ -787,16 +847,16 @@ const handleRestorePlay = async (restorePlayInfo: LX.Player.SavedPlayInfo) => {
     playerAction.setPlayQuality(preferredQuality)
   }
 
-  setTimeout(() => {
-    global.app_event.setProgress(restorePlayInfo.time, restorePlayInfo.maxTime)
-  })
+  setRestoredProgress(restorePlayInfo.time, restorePlayInfo.maxTime)
 
   const playMusicInfo = playerState.playMusicInfo
 
-  void initTrackInfo(musicInfo, playerState.musicInfo)
+  await initTrackInfo(musicInfo, playerState.musicInfo, isCurrent)
+  if (!isCurrent()) return
 
   void getPicPath({ musicInfo, listId: playMusicInfo.listId }).then((url: string) => {
     if (
+      !isCurrent() ||
       musicInfo.id != playMusicInfo.musicInfo?.id ||
       playerState.musicInfo.pic == url ||
       playerState.loadErrorPicUrl == url
@@ -808,7 +868,7 @@ const handleRestorePlay = async (restorePlayInfo: LX.Player.SavedPlayInfo) => {
 
   void getLyricInfo({ musicInfo })
     .then((lyricInfo) => {
-      if (musicInfo.id != playMusicInfo.musicInfo?.id) return
+      if (!isCurrent() || musicInfo.id != playMusicInfo.musicInfo?.id) return
       setMusicInfo(buildLyricState(musicInfo, lyricInfo))
       global.app_event.lyricUpdated()
     })
@@ -816,7 +876,7 @@ const handleRestorePlay = async (restorePlayInfo: LX.Player.SavedPlayInfo) => {
       if (getLogFilter('lyric'))
         console.log('[LYRIC][fetch] failed', err instanceof Error ? err.message : err)
       console.log(err instanceof Error ? err.message : err)
-      if (musicInfo.id != playMusicInfo.musicInfo?.id) return
+      if (!isCurrent() || musicInfo.id != playMusicInfo.musicInfo?.id) return
       const isNoLyric = isNoLyricError(err)
       setMusicInfo(buildLyricFailedState(isNoLyric))
       global.app_event.lyricUpdated()
@@ -969,24 +1029,45 @@ export const ensurePlayerReady = async (options?: { force?: boolean }): Promise<
   return attempt
 }
 
-export const handlePlay = async () => {
+export const handlePlay = async (canStart = () => true) => {
+  if (!canStart()) return
+  const selected = playerState.playMusicInfo.musicInfo
+  const restoreInfo = global.lx.restorePlayInfo
+  global.lx.restorePlayInfo = null
+  const selectedMusicKey = selected ? `${selected.source}:${selected.id}` : ''
+  const hasFreshResolvedUrl =
+    !!lastResolvedUrl &&
+    lastResolvedMusicId === selectedMusicKey &&
+    lastResolvedQuality === playerState.playQuality
+  if (!hasFreshResolvedUrl) {
+    // 歌曲或音质已经变化（例如刚把全局音质切到母带），不能复用旧音质解析出来的地址
+    lastResolvedUrl = ''
+    lastResolvedMusicId = ''
+    lastResolvedQuality = ''
+  }
+  // Set intent before any await so a later pause can still cancel this replay.
+  if (!restoreInfo && hasFreshResolvedUrl) setPlayIntent(true)
+
   const neededInit = !isInitialized()
-  await ensurePlayerReady()
-  if (neededInit) {
-    void checkNotificationPermission()
+  if (neededInit && !isExternalPlaybackControl()) {
+    await checkNotificationPermission()
     void checkIgnoringBatteryOptimization()
   }
+  await ensurePlayerReady()
+  if (!canStart()) return
+  if (playerState.playMusicInfo.musicInfo !== selected) return
 
   const { isCastActive } = await import('@/core/xiaomusic/xiaoaiCast')
+  if (!canStart()) return
   if (isCastActive()) await setVolume(0)
+  if (!canStart() || playerState.playMusicInfo.musicInfo !== selected) return
 
   global.lx.playerError = false
   global.lx.isPlayedStop &&= false
   resetRandomNextMusicInfo()
 
-  if (global.lx.restorePlayInfo) {
-    void handleRestorePlay(global.lx.restorePlayInfo)
-    global.lx.restorePlayInfo = null
+  if (restoreInfo) {
+    await handleRestorePlay(restoreInfo, canStart)
     return
   }
 
@@ -1024,12 +1105,12 @@ export const handlePlay = async () => {
     lastResolvedMusicId === resolvedMusicKey &&
     lastResolvedQuality === playerState.playQuality
   if (!canReuseResolvedUrl) {
-    // 歌曲或音质已经变化（例如刚把全局音质切到母带），不能复用旧音质解析出来的地址
     lastResolvedUrl = ''
     lastResolvedMusicId = ''
     lastResolvedQuality = ''
   }
   if (canReuseResolvedUrl) {
+    trackChangeStartedAt = Date.now()
     setStatusText('')
     /*
       The track change above already emitted `musicToggled`, which clears the lyric engine,
@@ -1038,13 +1119,17 @@ export const handlePlay = async () => {
     */
     if (getLogFilter('lyric')) console.log('[LYRIC][apply] same_track_replay action=reapply')
     applyLyric(musicInfo)
-    setResource(musicInfo, lastResolvedUrl, 0)
+    setResource(musicInfo, lastResolvedUrl, 0, () => (
+      canStart() && getPlayIntent() && playerState.playMusicInfo.musicInfo === selected
+    ))
     return
   }
 
   await setStop()
-  global.app_event.pause()
+  if (!canStart() || playerState.playMusicInfo.musicInfo !== selected) return
 
+  global.app_event.pause()
+  trackChangeStartedAt = Date.now()
   debouncePlay(musicInfo)
 }
 
@@ -1053,7 +1138,8 @@ export const handlePlay = async () => {
  * @param listId list id
  * @param index song position to play
  */
-export const playList = async (listId: string, index: number) => {
+export const playList = async (listId: string, index: number, canStart = () => true) => {
+  if (!canStart()) return
   const prevListId = playerState.playInfo.playerListId
   const list = getList(listId)
   /*
@@ -1070,7 +1156,7 @@ export const playList = async (listId: string, index: number) => {
     clearPlayedList()
   clearTempPlayeList()
   clearNextPlayBatch()
-  await handlePlay()
+  await handlePlay(canStart)
 }
 
 const handleToggleStop = async () => {
@@ -1119,6 +1205,7 @@ export const getNextPlayMusicInfo = async (): Promise<LX.Player.PlayMusicInfo | 
 
   const playMusicInfo = playerState.playMusicInfo
   const playInfo = playerState.playInfo
+  // console.log(playInfo.playerListId)
   const currentListId = playInfo.playerListId
   if (!currentListId) return null
   const currentList = getList(currentListId)
@@ -1194,20 +1281,23 @@ export const getNextPlayMusicInfo = async (): Promise<LX.Player.PlayMusicInfo | 
   return nextPlayMusicInfo
 }
 
-const handlePlayNext = async (playMusicInfo: LX.Player.PlayMusicInfo) => {
+const handlePlayNext = async (playMusicInfo: LX.Player.PlayMusicInfo, canStart: () => boolean) => {
   setPlayMusicInfo(playMusicInfo.listId, playMusicInfo.musicInfo, playMusicInfo.isTempPlay)
-  await handlePlay()
+  await handlePlay(canStart)
 }
 /**
  * Play next song
  * @param isAutoToggle whether auto toggle
  * @returns
  */
-export const playNext = async (isAutoToggle = false): Promise<void> => {
+export const playNext = async (isAutoToggle = false, canStart = () => true): Promise<void> => {
+  const playSelection = (info: LX.Player.PlayMusicInfo) => {
+    if (canStart()) return handlePlayNext(info, canStart)
+  }
   if (playerState.tempPlayList.length) {
     const playMusicInfo = playerState.tempPlayList[0]
     removeTempPlayList(0)
-    await handlePlayNext(playMusicInfo)
+    await playSelection(playMusicInfo)
     return
   }
 
@@ -1215,14 +1305,14 @@ export const playNext = async (isAutoToggle = false): Promise<void> => {
 
   if (nextPlayBatch.length) {
     const playMusicInfo = nextPlayBatch.shift()!
-    await handlePlayNext(playMusicInfo)
+    await playSelection(playMusicInfo)
     return
   }
 
   if (randomNextMusicInfo.info) {
     const randomInfo = randomNextMusicInfo.info
     randomNextMusicInfo.info = null
-    await handlePlayNext(randomInfo)
+    await playSelection(randomInfo)
     return
   }
 
@@ -1258,12 +1348,12 @@ export const playNext = async (isAutoToggle = false): Promise<void> => {
     }
 
     if (index < playedList.length) {
-      await handlePlayNext(playedList[index])
+      await playSelection(playedList[index])
       return
     }
   }
   if (randomNextMusicInfo.info) {
-    await handlePlayNext(randomNextMusicInfo.info)
+    await playSelection(randomNextMusicInfo.info)
     return
   }
   let { filteredList, playerIndex } = await filterList({
@@ -1274,10 +1364,11 @@ export const playNext = async (isAutoToggle = false): Promise<void> => {
     isNext: true,
   })
 
+  if (!canStart()) return
   if (!filteredList.length) {
     if (currentList.length > 0) {
       const nextIndex = (playInfo.playerPlayIndex + 1) % currentList.length
-      await handlePlayNext({
+      await playSelection({
         musicInfo: currentList[nextIndex],
         listId: currentListId,
         isTempPlay: false,
@@ -1319,7 +1410,7 @@ export const playNext = async (isAutoToggle = false): Promise<void> => {
   }
   if (nextIndex < 0) return
 
-  await handlePlayNext({
+  await playSelection({
     musicInfo: filteredList[nextIndex],
     listId: currentListId,
     isTempPlay: false,
@@ -1329,7 +1420,10 @@ export const playNext = async (isAutoToggle = false): Promise<void> => {
 /**
  * Play previous song
  */
-export const playPrev = async (isAutoToggle = false): Promise<void> => {
+export const playPrev = async (isAutoToggle = false, canStart = () => true): Promise<void> => {
+  const playSelection = (info: LX.Player.PlayMusicInfo) => {
+    if (canStart()) return handlePlayNext(info, canStart)
+  }
   const playMusicInfo = playerState.playMusicInfo
   if (playMusicInfo.musicInfo == null) return handleToggleStop()
   const playInfo = playerState.playInfo
@@ -1363,7 +1457,7 @@ export const playPrev = async (isAutoToggle = false): Promise<void> => {
     }
 
     if (index > -1) {
-      await handlePlayNext(playedList[index])
+      await playSelection(playedList[index])
       return
     }
   }
@@ -1385,6 +1479,7 @@ export const playPrev = async (isAutoToggle = false): Promise<void> => {
     playerMusicInfo: currentList[playInfo.playerPlayIndex],
     isNext: false,
   })
+  if (!canStart()) return
   if (!filteredList.length) return handleToggleStop()
 
   // let currentIndex = filteredList.indexOf(currentList[playInfo.playerPlayIndex])
@@ -1417,7 +1512,7 @@ export const playPrev = async (isAutoToggle = false): Promise<void> => {
     if (nextIndex < 0) return
   }
 
-  await handlePlayNext({
+  await playSelection({
     musicInfo: filteredList[nextIndex],
     listId: currentListId,
     isTempPlay: false,

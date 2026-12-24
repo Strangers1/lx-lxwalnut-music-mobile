@@ -13,6 +13,17 @@ import { useI18n } from '@/lang'
 import { useSurface, useTheme } from '@/store/theme/hook'
 import { useMyList } from '@/store/list/hook'
 import { getListMusics } from '@/core/list'
+import {
+  commitPlaylistWrite,
+  createPlatformPlaylist,
+  playlistPlatformName,
+  deletePlatformPlaylist,
+} from '@/core/platformPlaylists'
+import {
+  capturePlaylistAccount,
+  isCurrentPlaylistAccount,
+  type PlaylistAccount,
+} from '@/core/platformPlaylistSession'
 import listState from '@/store/list/state'
 import { LIST_IDS } from '@/config/constant'
 import { getUserListOrigin, type MyListCategory } from '@/screens/Home/Views/Mylist/listCategory'
@@ -21,18 +32,7 @@ import Menu, { type Menus, type MenuType, type Position } from '@/components/com
 import { createStyle, toast } from '@/utils/tools'
 import Input from '@/components/common/Input'
 import wyApi from '@/utils/musicSdk/wy/user'
-import txUserApi from '@/utils/musicSdk/tx/user'
-import {
-  subscribePlaylist as kgCreatePlaylist,
-  unsubscribePlaylist as kgDeletePlaylist,
-  getUserPlaylists as kgGetUserPlaylists,
-} from '@/utils/musicSdk/kg/utils/api'
-import {
-  addWySubscribedPlaylist,
-  setTxSubscribedPlaylists,
-  setKgSubscribedPlaylists,
-} from '@/store/user/action'
-import settingState from '@/store/setting/state'
+import { updateWySubscribedPlaylist } from '@/store/user/action'
 import { scaleSizeH } from '@/utils/pixelRatio'
 import Text from '@/components/common/Text'
 import Image from '@/components/common/Image'
@@ -68,7 +68,7 @@ export type ListRow = {
   onlineInfo: OnlinePlaylistInfo | null
 }
 
-export type ManageTab = MyListCategory | 'albums' | 'artists'
+export type ManageTab = MyListCategory | 'playlists' | 'albums' | 'artists'
 
 const ROW_CARD_HEIGHT = scaleSizeH(90) - 8
 export const ROW_STEP = ROW_CARD_HEIGHT + 8
@@ -162,7 +162,7 @@ export const usePlaylistManage = ({
   onOpenPlaylist,
   onOpenOnlinePlaylist,
 }: PlaylistManageArgs) => {
-  const [tab, setTab] = useState<ManageTab>('created')
+  const [tab, setTab] = useState<ManageTab>('playlists')
   const allList = useMyList()
   const [infoMap, setInfoMap] = useState<Map<string, { covers: string[]; total: number }>>(
     () => new Map(infoCache)
@@ -175,13 +175,13 @@ export const usePlaylistManage = ({
   const wyArtists = useWyFollowedArtists()
 
   const tabs = useMemo<ManageTab[]>(() => {
-    if (source === 'wy') return ['created', 'collected', 'albums', 'artists']
-    if (source === 'tx') return ['created', 'collected', 'albums']
-    return ['created', 'collected']
+    if (source === 'wy') return ['playlists', 'albums', 'artists']
+    if (source === 'tx') return ['playlists', 'albums']
+    return ['playlists']
   }, [source])
 
   useEffect(() => {
-    setTab((prev) => (tabs.includes(prev) ? prev : 'created'))
+    setTab((prev) => (tabs.includes(prev) ? prev : 'playlists'))
   }, [tabs])
 
   const userLists = useMemo(
@@ -240,31 +240,41 @@ export const usePlaylistManage = ({
 
   const rows = useMemo<ListRow[]>(() => {
     if (tab === 'albums' || tab === 'artists') return []
-    if (source !== 'local') {
-      const list = tab === 'created' ? platformData.created : platformData.collected
+    const buildRemoteRows = (origin: MyListCategory) => {
+      const list = origin === 'created' ? platformData.created : platformData.collected
       return list.map((p) => ({
         id: p.id,
         name: p.name,
         covers: [],
         cover: p.cover,
         total: p.songCount,
-        origin: tab,
+        origin,
         listInfo: null,
         userIndex: -1,
         onlineInfo: p.info,
       }))
     }
-    return listsByOrigin[tab].map((list) => ({
-      id: list.id,
-      name: list.name,
-      origin: getUserListOrigin(list),
-      covers: infoMap.get(list.id)?.covers ?? [],
-      cover: '',
-      total: infoMap.get(list.id)?.total ?? 0,
-      listInfo: list,
-      userIndex: userLists.findIndex((l) => l.id === list.id),
-      onlineInfo: null,
-    }))
+    const buildLocalRows = (origin: MyListCategory) =>
+      listsByOrigin[origin].map((list) => ({
+        id: list.id,
+        name: list.name,
+        origin: getUserListOrigin(list),
+        covers: infoMap.get(list.id)?.covers ?? [],
+        cover: '',
+        total: infoMap.get(list.id)?.total ?? 0,
+        listInfo: list,
+        userIndex: userLists.findIndex((l) => l.id === list.id),
+        onlineInfo: null,
+      }))
+    if (source !== 'local') {
+      if (tab === 'created') return buildRemoteRows('created')
+      if (tab === 'collected') return buildRemoteRows('collected')
+      // 统一歌单视图：先自建歌单，再收藏歌单（空分组由列表层自动隐藏）。
+      return [...buildRemoteRows('created'), ...buildRemoteRows('collected')]
+    }
+    if (tab === 'created') return buildLocalRows('created')
+    if (tab === 'collected') return buildLocalRows('collected')
+    return [...buildLocalRows('created'), ...buildLocalRows('collected')]
   }, [source, tab, platformData, listsByOrigin, infoMap, userLists])
 
   const createdCount =
@@ -276,47 +286,59 @@ export const usePlaylistManage = ({
 
   const tabCount = useCallback(
     (key: ManageTab) =>
-      key === 'created'
-        ? createdCount
-        : key === 'collected'
-          ? collectedCount
-          : key === 'albums'
-            ? albumsCount
-            : artistsCount,
+      key === 'playlists'
+        ? createdCount + collectedCount
+        : key === 'created'
+          ? createdCount
+          : key === 'collected'
+            ? collectedCount
+            : key === 'albums'
+              ? albumsCount
+              : artistsCount,
     [createdCount, collectedCount, albumsCount, artistsCount]
   )
 
   const t = useI18n()
   const tabLabel = useCallback(
     (key: ManageTab) =>
-      key === 'created'
-        ? t('my_page_tab_created')
-        : key === 'collected'
-          ? t('my_page_tab_collected')
-          : key === 'albums'
-            ? t('collect_album')
-            : t('collect_artist'),
+      key === 'playlists'
+        ? t('my_page_tab_playlists')
+        : key === 'created'
+          ? t('my_page_tab_created')
+          : key === 'collected'
+            ? t('my_page_tab_collected')
+            : key === 'albums'
+              ? t('collect_album')
+              : t('collect_artist'),
+    [t]
+  )
+  const sectionLabel = useCallback(
+    (origin: MyListCategory) =>
+      origin === 'created' ? t('my_page_tab_created') : t('my_page_tab_collected'),
     [t]
   )
 
-  const [onlineMenu, setOnlineMenu] = useState<{ item: ListRow; pos: Position } | null>(null)
+  const [onlineMenu, setOnlineMenu] = useState<{
+    item: ListRow
+    pos: Position
+    account: PlaylistAccount
+  } | null>(null)
   const [nameDialog, setNameDialog] = useState<{
     mode: 'create' | 'rename'
     item?: ListRow
+    account: PlaylistAccount
   } | null>(null)
   const [nameText, setNameText] = useState('')
 
-  const getCookie = useCallback(() => {
-    if (source === 'wy') return settingState.setting['common.wy_cookie']
-    if (source === 'tx') return settingState.setting['common.tx_cookie']
-    if (source === 'kg') return settingState.setting['common.kg_cookie']
-    return ''
-  }, [source])
-
   const runOnlineAction = useCallback(
-    async (action: 'create' | 'rename' | 'delete' | 'unfav', item?: ListRow, rawName?: string) => {
-      if (source === 'local') return
-      const cookie = getCookie()
+    async (
+      action: 'create' | 'rename' | 'delete' | 'unfav',
+      account: PlaylistAccount,
+      item?: ListRow,
+      rawName?: string
+    ) => {
+      if (source !== account.source || !isCurrentPlaylistAccount(account)) return
+      const { cookie } = capturePlaylistAccount(source)
       if (!cookie) {
         toast(t('platform_login_first'))
         return
@@ -326,120 +348,61 @@ export const usePlaylistManage = ({
       try {
         if (action === 'create') {
           if (!name) return
-          if (source === 'wy') {
-            const created = await wyApi.createPlaylist(name)
-            if (created?.id) {
-              addWySubscribedPlaylist({
-                id: created.id,
-                userId: created.userId,
-                name: created.name,
-                coverImgUrl: created.coverImgUrl,
-                trackCount: created.trackCount,
-              })
-            }
-          } else if (source === 'tx') {
-            const result = await txUserApi.createPlaylist(name)
-            if (result?.success === false) throw new Error(t('create_failed'))
-            const playlists = await txUserApi.getUserPlaylists()
-            setTxSubscribedPlaylists(
-              playlists.map((p: any) => ({
-                id: `tx__${p.id}`,
-                name: p.name,
-                cover: p.cover,
-                songCount: p.songCount,
-                creator: { nickname: t('tx_music_name') },
-                dirid: p.dirid,
-                tid: p.tid,
-                desc: p.desc,
-                isFavorites: p.isFavorites,
-                isCollected: p.isCollected,
-              }))
-            )
-          } else {
-            const userid = Number(/(?:^|;\s*)(?:userid|KugooID)=([^;]+)/.exec(cookie)?.[1] ?? 0)
-            if (!userid) throw new Error(t('kg_cookie_missing_userid'))
-            const result = await kgCreatePlaylist(cookie, {
-              name,
-              list_create_userid: userid,
-              list_create_listid: Date.now(),
-              type: 0,
-            })
-            if (!result.success) throw new Error(result.message)
-            const kgResult = await kgGetUserPlaylists(cookie)
-            if (kgResult.success && kgResult.data) {
-              setKgSubscribedPlaylists(
-                [...(kgResult.data.createdList ?? []), ...(kgResult.data.collectedList ?? [])].map(
-                  (p: any) => ({
-                    id: p.id || `kg_${p.listid}`,
-                    listid: p.listid,
-                    name: p.name,
-                    cover: p.cover,
-                    songCount: p.songCount,
-                    desc: p.desc,
-                    isCollected: p.isCollected || false,
-                  })
-                )
-              )
-            }
-          }
-          toast(t('playlist_created'))
+          const created = await createPlatformPlaylist(account, name, () => {
+            toast(t('list_update_error', { name: t(playlistPlatformName[source]) }))
+          })
+          if (created) toast(t('playlist_created'))
           return
         }
 
-        if (!info) return
-        const numericId = (value?: string | number) =>
-          Number(String(value ?? '').replace(/^[a-z]+__/, ''))
+        if (!info || info.source !== source) return
+        const id = String(info.id).replace(/^tx__/, '')
         if (action === 'rename') {
-          if (source !== 'wy') {
-            toast(t('platform_rename_unsupported'))
-            return
-          }
-          if (!name) return
-          await wyApi.updatePlaylist(numericId(info.id), name)
-          toast(t('playlist_renamed'))
-        } else if (action === 'delete') {
-          if (source === 'wy') await wyApi.deletePlaylist(numericId(info.id))
-          else if (source === 'tx') {
-            const dirid = Number(info.dirid)
-            if (!Number.isFinite(dirid) || dirid <= 0) throw new Error(t('missing_dirid'))
-            await txUserApi.deletePlaylist(dirid)
-          } else await kgDeletePlaylist(cookie, Number(info.listid))
-          toast(t('playlist_deleted'))
-        } else {
-          if (source === 'wy') await wyApi.subPlaylist(numericId(info.id), false)
-          else if (source === 'tx') await txUserApi.favPlaylist(numericId(info.id), false)
-          else await kgDeletePlaylist(cookie, Number(info.listid))
-          toast(t('music_uncollect_success'))
+          if (source !== 'wy' || !name) return
+          const result = await wyApi.updatePlaylist(id, name, info.desc || '', account)
+          const response = result['/api/playlist/update/name']
+          if (response?.code !== 200) throw new Error(response?.message || '歌单名称更新失败')
+          if (commitPlaylistWrite(account, () => updateWySubscribedPlaylist(id, { name })))
+            toast(t('playlist_renamed'))
+          return
         }
-      } catch (err: any) {
-        toast(t('op_failed_colon', { message: err?.message ?? err }))
+        const collected = action === 'unfav'
+        if (await deletePlatformPlaylist(account, info, collected))
+          toast(t(collected ? 'music_uncollect_success' : 'playlist_deleted'))
+      } catch (err: unknown) {
+        if (isCurrentPlaylistAccount(account))
+          toast(t('op_failed_colon', { message: err instanceof Error ? err.message : String(err) }))
       }
     },
-    [source, getCookie]
+    [source, t]
   )
 
   const handleCreate = useCallback(() => {
     if (source !== 'local') {
       setNameText('')
-      setNameDialog({ mode: 'create' })
+      setNameDialog({ mode: 'create', account: capturePlaylistAccount(source) })
       return
     }
     toolsRef.current?.showCreate(listState.userList.length)
   }, [source])
 
-  const handleShowMenu = useCallback((item: ListRow, position: Position) => {
-    if (item.listInfo) {
-      toolsRef.current?.showMenu({ listInfo: item.listInfo, index: item.userIndex }, position)
-      return
-    }
-    setOnlineMenu({ item, pos: position })
-  }, [])
+  const handleShowMenu = useCallback(
+    (item: ListRow, position: Position) => {
+      if (item.listInfo) {
+        toolsRef.current?.showMenu({ listInfo: item.listInfo, index: item.userIndex }, position)
+        return
+      }
+      if (source !== 'local')
+        setOnlineMenu({ item, pos: position, account: capturePlaylistAccount(source) })
+    },
+    [source]
+  )
 
   const closeOnlineMenu = useCallback(() => setOnlineMenu(null), [])
   const closeNameDialog = useCallback(() => setNameDialog(null), [])
-  const openRenameDialog = useCallback((item: ListRow) => {
+  const openRenameDialog = useCallback((item: ListRow, account: PlaylistAccount) => {
     setNameText(item.name)
-    setNameDialog({ mode: 'rename', item })
+    setNameDialog({ mode: 'rename', item, account })
   }, [])
 
   return {
@@ -448,6 +411,7 @@ export const usePlaylistManage = ({
     tabs,
     tabCount,
     tabLabel,
+    sectionLabel,
     rows,
     handleCreate,
     handleShowMenu,
@@ -459,7 +423,7 @@ export const usePlaylistManage = ({
     onOpenOnlinePlaylist,
     albumView: (source === 'wy' ? 'wy' : source === 'tx' ? 'tx' : null) as 'wy' | 'tx' | null,
     artistView: (source === 'wy' ? 'wy' : null) as 'wy' | null,
-    canCreate: tab === 'created',
+    canCreate: tab === 'playlists' || tab === 'created',
     onlineMenu,
     closeOnlineMenu,
     nameDialog,
@@ -488,7 +452,8 @@ export const PlaylistTabs = memo(
           style={styles.playlistTabText}
           contentContainerStyle={styles.playlistTabContent}
         >
-          {tabs.map((key, index) => {
+          {tabs.length > 1
+            ? tabs.map((key, index) => {
             const selected = tab === key
             return (
               <TouchableOpacity
@@ -515,7 +480,8 @@ export const PlaylistTabs = memo(
                 </Text>
               </TouchableOpacity>
             )
-          })}
+          })
+            : null}
         </ScrollView>
         <View style={styles.playlistActions}>
           {canCreate ? (
@@ -744,11 +710,14 @@ export const PlaylistTools = memo(
 
 export type MineListRow =
   | { kind: 'playlist'; key: string; row: ListRow }
+  | { kind: 'section'; key: string; title: string; count: number }
+  | { kind: 'spacer'; key: string }
   | { kind: 'album'; key: string; source: 'wy' | 'tx'; item: unknown }
   | { kind: 'artist'; key: string; artist: unknown }
 
 export const useMineListRows = (
-  manage: PlaylistManageState
+  manage: PlaylistManageState,
+  columns = 1
 ): { rows: MineListRow[]; refresh: () => void } => {
   const wyAlbums = useSubscribedAlbumRows()
   const txAlbums = useTxSubscribedAlbumRows()
@@ -775,6 +744,28 @@ export const useMineListRows = (
   ])
 
   const rows = useMemo(() => {
+    if (manage.tab === 'playlists') {
+      const result: MineListRow[] = []
+      const appendGroup = (origin: MyListCategory) => {
+        const group = manage.rows.filter((row) => row.origin === origin)
+        if (!group.length) return
+        result.push({
+          kind: 'section',
+          key: `section_${origin}`,
+          title: manage.sectionLabel(origin),
+          count: group.length,
+        })
+        // In the horizontal two-column grid a section heading occupies the first
+        // cell; pad the second cell so the first playlist starts on a fresh row.
+        if (columns > 1) result.push({ kind: 'spacer', key: `spacer_${origin}` })
+        for (const row of group) {
+          result.push({ kind: 'playlist', key: row.id, row })
+        }
+      }
+      appendGroup('created')
+      appendGroup('collected')
+      return result
+    }
     if (manage.tab === 'created' || manage.tab === 'collected') {
       return manage.rows.map((row) => ({ kind: 'playlist' as const, key: row.id, row }))
     }
@@ -808,9 +799,11 @@ export const useMineListRows = (
     }
     return []
   }, [
+    columns,
     manage.tab,
     manage.rows,
     manage.source,
+    manage.sectionLabel,
     wyAlbums.enabled,
     wyAlbums.albums,
     txAlbums.enabled,
@@ -820,6 +813,22 @@ export const useMineListRows = (
 
   return { rows, refresh }
 }
+
+const PlaylistSectionHeader = memo(
+  ({ title, count }: { title: string; count: number }) => {
+    const theme = useTheme()
+    return (
+      <View style={styles.playlistSectionHeader}>
+        <Text size={12} color={theme['c-font-label']} style={styles.playlistSectionTitle}>
+          {title}
+        </Text>
+        <Text size={11} color={theme['c-font-label']}>
+          {count}
+        </Text>
+      </View>
+    )
+  }
+)
 
 export const MineListRowItem = memo(
   ({
@@ -849,6 +858,8 @@ export const MineListRowItem = memo(
     onDragEnd?: () => void
     onDragCancel?: () => void
   }) => {
+    if (row.kind === 'spacer') return null
+    if (row.kind === 'section') return <PlaylistSectionHeader title={row.title} count={row.count} />
     if (row.kind === 'album') {
       return row.source === 'wy' ? (
         <SubscribedAlbumRow item={row.item} />
@@ -927,6 +938,18 @@ const styles = createStyle({
   playlistActions: {
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  playlistSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    marginBottom: 8,
+    paddingHorizontal: 2,
+  },
+  playlistSectionTitle: {
+    fontWeight: '600',
+    letterSpacing: 0.2,
   },
   playlistCard: {
     flexDirection: 'row',
@@ -1040,8 +1063,8 @@ export const PlatformPlaylistDialogs = memo(({ state }: { state: PlaylistManageS
           onPress={(menu) => {
             const row = onlineMenu.item
             closeOnlineMenu()
-            if (menu.action === 'rename') openRenameDialog(row)
-            else void runOnlineAction(menu.action as 'delete' | 'unfav', row)
+            if (menu.action === 'rename') openRenameDialog(row, onlineMenu.account)
+            else void runOnlineAction(menu.action as 'delete' | 'unfav', onlineMenu.account, row)
           }}
         />
       ) : null}
@@ -1103,6 +1126,7 @@ export const PlatformPlaylistDialogs = memo(({ state }: { state: PlaylistManageS
                     closeNameDialog()
                     void runOnlineAction(
                       dialog.mode === 'create' ? 'create' : 'rename',
+                      dialog.account,
                       dialog.item,
                       text
                     )

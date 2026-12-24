@@ -69,30 +69,28 @@ const initial = async ({
       })
     )
     global.lx.playerStatus.isInitialized = true
-    // Keep isIniting for the duration of setup only; leaving it true blocked
-    // every later re-initialization after the native service was recreated.
-    global.lx.playerStatus.isIniting = false
-    console.log(
-      `[PLAYER][cache] config cache_size=${cacheSize}MB cache_enabled=${cacheSize > 0} max_buffer=60s`
-    )
-    await updateOptions()
-    await setVolume(volume)
-    await setPlaybackRate(playRate)
-    onStateChange((state) => {
-      if (state === 'Playing' || state === 'Paused') {
-        safeApply(() => applySavedEq())
-        safeApply(() => applySavedAudioFx())
-      }
-    })
   } catch (error) {
     /*
       A rejected setup used to leave isIniting true forever: every later play
       skipped initialization and silently produced no sound.
     */
-    global.lx.playerStatus.isIniting = false
     console.log(`[PLAYER][init] failed ${error instanceof Error ? error.message : String(error)}`)
     throw error
+  } finally {
+    global.lx.playerStatus.isIniting = false
   }
+  console.log(
+    `[PLAYER][cache] config cache_size=${cacheSize}MB cache_enabled=${cacheSize > 0} max_buffer=60s`
+  )
+  await updateOptions()
+  await setVolume(volume)
+  await setPlaybackRate(playRate)
+  onStateChange((state) => {
+    if (state === 'Playing' || state === 'Paused') {
+      safeApply(() => applySavedEq())
+      safeApply(() => applySavedAudioFx())
+    }
+  })
 }
 
 const safeApply = (fn: (() => void) | undefined) => {
