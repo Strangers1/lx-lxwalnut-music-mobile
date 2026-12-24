@@ -50,6 +50,11 @@ export const getAllThemes = async () => {
   }
 }
 
+export const replaceUserThemes = async (nextThemes: LX.Theme[]) => {
+  userThemes = nextThemes
+  await saveUserTheme(userThemes)
+}
+
 export const saveTheme = async (theme: LX.Theme) => {
   fixThemeColorFormat(theme)
   const targetTheme = userThemes.find((t) => t.id === theme.id)

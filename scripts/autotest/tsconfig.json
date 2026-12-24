@@ -15,6 +15,7 @@
     "../../src/screens/Home/Views/LocalMusic/scanPlan.ts",
     "../../src/core/apiSourceReconcile.ts",
 "../../src/core/sync/userApisMerge.ts",
+    "../../src/core/sync/assetMerge.ts",
     "../../src/core/manualCookieReplacement.ts",
     "../../src/core/platformPlaylistRequests.ts",
     "../../src/utils/musicSdk/tx/qqCookie.ts",

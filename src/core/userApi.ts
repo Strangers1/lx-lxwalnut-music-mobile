@@ -260,12 +260,14 @@ export const hasUserApiRuntime = (apiId: string) => runtimes.has(apiId) || loadi
 export const updateUserApiSourceUrl = async (id: string, sourceUrl: string) => {
   const list = await updateUserApiMeta(id, { sourceUrl })
   action.setUserApiList(list)
+  global.app_event.webdavSyncChanged('settings')
   return list
 }
 
 export const setUserApiAutoUpdate = async (id: string, enable: boolean) => {
   const list = await updateUserApiMeta(id, { autoUpdate: enable })
   action.setUserApiList(list)
+  global.app_event.webdavSyncChanged('settings')
   return list
 }
 
