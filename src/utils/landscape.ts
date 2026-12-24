@@ -171,40 +171,34 @@ const clearPersistedSession = async (): Promise<void> => {
 export const getLandscapeEnvironment = (): DisplayEnvironment => environment
 
 /**
- * 车机连接的最强物理判据：USB 数据线。JoviInCar / 百度 CarLife 走 USB 投屏，
- * 镜像模式下 UiMode / 外屏 / 方向都可能完全不变，但 USB 一定连着。
- * 手机冷启动与车机桌面点击拉起走的是同一根线，用它作统一判据。
+ * USB 状态仅用于诊断日志：普通充电、连接电脑 adb、U 盘都会产生 USB device /
+ * PLUGGED_USB，不能作为车机投屏自动横屏的判据。自动横屏只认真实的投屏信号：
+ * 系统车机/桌面模式、外接屏 / 虚拟屏、或外接屏下的系统横屏。
  */
-const isUsbCarConnected = (): boolean =>
-  environment.usbConnected || environment.usbPlugged || environment.usbPersisted
+const getUsbDiagnostics = () => ({
+  accessory: environment.usbConnected,
+  plugged: environment.usbPlugged,
+  persisted: environment.usbPersisted,
+})
+
+// 强投屏信号：完全不依赖 UiMode 残留状态，也不含任何 USB 状态
+const hasStrongProjectionSignal = (): boolean =>
+  environment.automotive ||
+  environment.deskMode ||
+  environment.externalDisplay ||
+  environment.extraDisplay ||
+  environment.onExternalDisplay ||
+  (environment.systemLandscape && environment.displayCount > 1)
+
+// 真实投屏信号（车机 UiMode 需要可信标记，避免断开后残留的 CAR 状态反复锁横屏）
+const hasProjectionSignal = (): boolean =>
+  hasStrongProjectionSignal() || (carModeSignalTrusted && environment.carMode)
 
 /** 是否为「投屏/车机」场景（用于自动进入车机 UI 模式，不含单纯大屏）。 */
 export const isCarCastEnvironment = (): boolean => {
   if (Date.now() < autoEnterSuppressedUntil) return false
-  // USB 连着车机时不接受恢复保护拦截：拔线才是确定断开信号，插着线期间
-  // 无论从手机还是车机桌面拉起 APP，都应按车机模式处理。
-  if (
-    postExitGuard &&
-    !isUsbCarConnected() &&
-    !environment.systemLandscape &&
-    !environment.automotive &&
-    !environment.largeScreen
-  ) {
-    return false
-  }
-  return (
-    environment.automotive ||
-    (carModeSignalTrusted && environment.carMode) ||
-    environment.deskMode ||
-    environment.externalDisplay ||
-    environment.extraDisplay ||
-    // 手机上冷启动时窗口在默认屏；从车机桌面点击图标拉起时窗口可能直接
-    // 落在外接屏，这是明确的「由车机侧发起」信号，不能漏掉。
-    environment.onExternalDisplay ||
-    // 车机投屏走 USB 数据线：手机冷启动 / 车机桌面点击拉起都连着同一根线，
-    // 这条信号对两种启动方式一致，是统一的车机判据。
-    isUsbCarConnected()
-  )
+  if (postExitGuard && !hasProjectionSignal() && !environment.largeScreen) return false
+  return hasProjectionSignal()
 }
 
 /** 是否应自动横屏（含平板大屏）。 */
@@ -425,7 +419,7 @@ const enterAutoCarMode = async (): Promise<void> => {
     saved: session.saved,
     enteredAt: new Date().toISOString(),
     uiMode: environment.uiMode,
-    usbConnected: isUsbCarConnected(),
+    usb: getUsbDiagnostics(),
     displayed: `${setting['common.isCarMode']}/${setting['common.lockLandscape']}`,
   })
   applyLandscapeOrientation()
@@ -439,7 +433,7 @@ const enterAutoCarMode = async (): Promise<void> => {
  * 退出自动车机模式：还原用户原设置、清除持久会话、把方向交还系统。
  * 系统会在投屏真的结束后回到竖屏，RNN 空 orientation 保证不把竖屏重置。
  */
-const exitAutoCarMode = async (reason: string): Promise<void> => {
+const exitAutoCarMode = async (reason: string, suppressAuto = true): Promise<void> => {
   const saved = session.saved
   session = { active: false, saved: null, enteredAt: 0 }
   userTookOverDuringCast = false
@@ -447,9 +441,15 @@ const exitAutoCarMode = async (reason: string): Promise<void> => {
   hardDisconnectActive = false
   clearRecheckTimers()
   clearInitRecheckTimers()
-  autoEnterSuppressedUntil = Date.now() + 30000
+  if (suppressAuto) {
+    autoEnterSuppressedUntil = Date.now() + 30000
+    postExitGuard = true
+  } else {
+    // 冷启动清理过期会话并非真的“断开投屏”，不应压制后续真实投屏信号的进入
+    autoEnterSuppressedUntil = 0
+    postExitGuard = false
+  }
   carModeSignalTrusted = !environment.carMode
-  postExitGuard = true
   await clearPersistedSession()
 
   const current = settingState.setting
@@ -480,7 +480,7 @@ const exitAutoCarMode = async (reason: string): Promise<void> => {
     isCarModeNow: settingState.setting['common.isCarMode'],
     lockLandscapeNow: settingState.setting['common.lockLandscape'],
     uiMode: environment.uiMode,
-    usbConnected: isUsbCarConnected(),
+    usb: getUsbDiagnostics(),
   })
 }
 
@@ -497,34 +497,21 @@ const probeAndExit = async (reason: string, recheckIndex: number): Promise<void>
     await delay(450)
     await detectLandscapeEnvironment()
     const systemPortrait = !environment.systemLandscape && !environment.largeScreen
-    // USB 还连着 = 投屏仍在进行（镜像模式下手机可能本来就是竖屏），
-    // 此时不能仅凭 systemPortrait 判断开，否则车机点击拉起后会被误退出。
-    const usbStill = isUsbCarConnected()
-    const stillProjected =
-      usbStill ||
-      environment.automotive ||
-      (environment.systemLandscape &&
-        (environment.externalDisplay ||
-          environment.extraDisplay ||
-          environment.carMode ||
-          environment.deskMode))
-    // 采样第 3 次（约 3.2s）后，USB 已拔 / 系统已退出 CAR，视为确定断开。
+    const stillProjected = hasProjectionSignal()
+    // 采样第 3 次（约 3.2s）后，系统已退出 CAR / 投屏信号消失，视为确定断开。
     const decisive = hardDisconnectActive && recheckIndex >= 2
     carLog('disconnect probe', {
       reason,
       recheckIndex,
       systemPortrait,
-      usbStill,
       stillProjected,
       decisive,
       carCastEnv: isCarCastEnvironment(),
+      usb: getUsbDiagnostics(),
     })
-    // 确定断开信号（拔线 / EXIT_CAR_MODE 已确认）总能退出；
-    // 否则只在 USB 也不连、系统回竖屏时才退出（避免车机镜像下误退）。
-    if (
-      decisive ||
-      (!usbStill && (systemPortrait || (!stillProjected && !isCarCastEnvironment())))
-    ) {
+    // 确定断开信号（EXIT_CAR_MODE 等）总能退出；否则只在真实投屏信号消失时退出。
+    // 不再检查 USB：插着充电线/电脑时不能继续把横屏锁死。
+    if (decisive || !stillProjected) {
       await exitAutoCarMode(reason)
     } else {
       forceLockLandscape()
@@ -557,15 +544,7 @@ const doReconcileCarMode = async (reason: string): Promise<void> => {
   // activity_resume；只要该时刻能看到任一车机信号，就说明投屏确实还在，
   // 必须把上次断开留下的 30s 抑制 / postExitGuard 清掉。
   // 冷启动/回前台重采样同样纳入：拉起瞬间信号常未就绪，重采样那一刻才到位。
-  const anyCastSignal =
-    environment.carMode ||
-    environment.deskMode ||
-    environment.automotive ||
-    environment.externalDisplay ||
-    environment.extraDisplay ||
-    environment.onExternalDisplay ||
-    isUsbCarConnected() ||
-    environment.systemLandscape
+  const anyCastSignal = hasProjectionSignal()
   const isResumeReason =
     baseReason === 'appstate_active' || baseReason === 'activity_resume'
   const canRearm = isResumeReason || isInitRecheck || isInitSessionRecheck
@@ -604,6 +583,27 @@ const doReconcileCarMode = async (reason: string): Promise<void> => {
   })
 
   if (!session.active) {
+    // 自愈旧版本遗留的自动横屏状态：会话记录可能已丢失，但 lockLandscape/isCarMode
+    // 仍停留在上次 USB 误判进入时的 true（这两个字段没有用户手动入口，仅由自动车机
+    // 模式维护）。没有真实投屏信号时立即恢复竖屏，避免每次启动都卡在横屏。
+    const staleAutoLock =
+      setting['common.lockLandscape'] === true && setting['common.isCarMode'] === true
+    if (staleAutoLock && !isCarEnv) {
+      carLog('cleared stale auto car lock in portrait environment', {
+        reason,
+        manualLock: setting['common.lockLandscape'],
+        settingCarMode: setting['common.isCarMode'],
+      })
+      userTookOverDuringCast = false
+      settingActions.updateSetting({
+        'common.lockLandscape': false,
+        'common.isCarMode': false,
+      })
+      lx.isCarMode = false
+      lx.isLandscapeEnvironment = false
+      releaseOrientationToSystem()
+      applyRnnOrientationToAll()
+    }
     // 未处于自动车机会话：仅在明确车机环境、自动开关打开、无手动锁时进入。
     // 冷启动重采样时额外自愈一种残留状态：强制横屏开着但车机设置没跟上
     // （上次投屏中进程被杀、退出流程没跑完），这种也应补进自动车机模式。
@@ -643,36 +643,21 @@ const doReconcileCarMode = async (reason: string): Promise<void> => {
   // 否则会清会话 + 30s 抑制，之后没有任何事件就再也不会自动进入。
   // 先保留会话，交给冷启动重采样确认。
   if (reason === 'init') {
-    const anyCastSignal =
-      environment.carMode ||
-      environment.deskMode ||
-      environment.automotive ||
-      environment.externalDisplay ||
-      environment.extraDisplay ||
-      environment.largeScreen ||
-      isUsbCarConnected() ||
-      environment.systemLandscape
-    if (anyCastSignal) {
+    if (isCarEnv) {
       carLog('init: persisted car session with cast signal, keep', { isCarEnv })
+      scheduleInitRechecks()
     } else {
-      carLog('init: no cast signal yet, defer session decision to rechecks')
+      // 冷启动发现上次自动车机会话并无真实投屏信号（旧版本可能因连接电脑/充电
+      // 被 USB 误判进入）：立即恢复原设置并释放方向，不等重采样窗口，避免白屏/横屏。
+      carLog('init: no cast signal, exit stale auto car session immediately')
+      await exitAutoCarMode('init_no_cast_signal', false)
     }
-    scheduleInitRechecks()
     return
   }
 
-  // 冷启动重采样确认残留会话：所有车机信号都消失才认定为断开。
+  // 冷启动重采样确认残留会话：所有真实车机信号都消失才认定为断开。
   if (isInitSessionRecheck) {
-    const anyCastSignal =
-      environment.carMode ||
-      environment.deskMode ||
-      environment.automotive ||
-      environment.externalDisplay ||
-      environment.extraDisplay ||
-      environment.largeScreen ||
-      isUsbCarConnected() ||
-      environment.systemLandscape
-    if (!anyCastSignal) {
+    if (!hasProjectionSignal()) {
       await exitAutoCarMode('init_recheck_disconnected')
     } else {
       carLog('init session recheck: cast still present, keep', { isCarEnv })
@@ -879,15 +864,7 @@ const startCarModePolling = (): void => {
         // 晚于 APP 拉起才就绪。因此这里用综合判据而非单看 USB：只要任一
         // 投屏信号（外屏、USB、车机 UiMode、系统横屏 + 多屏）到位就进入。
         // 注意 isCarCastEnvironment() 内部受抑制窗口影响，需先清抑制再算。
-        const rawCastSignal =
-          environment.carMode ||
-          environment.deskMode ||
-          environment.automotive ||
-          environment.externalDisplay ||
-          environment.extraDisplay ||
-          environment.onExternalDisplay ||
-          isUsbCarConnected() ||
-          (environment.systemLandscape && environment.displayCount > 1)
+        const rawCastSignal = hasProjectionSignal()
         if (rawCastSignal) {
           autoEnterSuppressedUntil = 0
           carModeSignalTrusted = true
@@ -899,7 +876,7 @@ const startCarModePolling = (): void => {
             carLog('poll: cast signal active, entering auto car mode', {
               external: environment.externalDisplay,
               extra: environment.extraDisplay,
-              usb: isUsbCarConnected(),
+              usb: getUsbDiagnostics(),
               landscape: environment.systemLandscape,
               displayCount: environment.displayCount,
             })

@@ -568,11 +568,9 @@ public class UtilsModule extends ReactContextBaseJavaModule {
       // vivo JoviInCar / 百度 CarLife 走 USB 数据线连接，拔线是"断开投屏"最确定的
       // 物理信号。部分机型断开后 UiModeManager 仍停留在 CAR、虚拟 Display 也不移除，
       // 只靠环境信号无法判定断开，因此监听 USB device/accessory detach 广播。
-      configFilter.addAction("android.hardware.usb.action.USB_DEVICE_DETACHED");
+      // 只监听真正的 USB accessory（AOA 车机协议）以及系统车机模式广播；
+      // 普通 USB_DEVICE_ATTACHED 包含充电器 / 电脑 adb / U 盘，不能触发车机模式。
       configFilter.addAction("android.hardware.usb.action.USB_ACCESSORY_DETACHED");
-      // USB 插入同样监听：CarLife/JoviInCar 通过 USB 连接投屏，插入即视为
-      // 车机侧连接，触发 JS 重新武装并进入车机模式。
-      configFilter.addAction("android.hardware.usb.action.USB_DEVICE_ATTACHED");
       configFilter.addAction("android.hardware.usb.action.USB_ACCESSORY_ATTACHED");
       displayConfigReceiver = new BroadcastReceiver() {
         @Override
@@ -581,11 +579,9 @@ public class UtilsModule extends ReactContextBaseJavaModule {
           String reason = "configuration_changed";
           if ("android.app.action.ENTER_CAR_MODE".equals(action)) reason = "enter_car_mode";
           else if ("android.app.action.EXIT_CAR_MODE".equals(action)) reason = "exit_car_mode";
-          else if ("android.hardware.usb.action.USB_DEVICE_DETACHED".equals(action)
-              || "android.hardware.usb.action.USB_ACCESSORY_DETACHED".equals(action)) {
+          else if ("android.hardware.usb.action.USB_ACCESSORY_DETACHED".equals(action)) {
             reason = "usb_detached";
-          } else if ("android.hardware.usb.action.USB_DEVICE_ATTACHED".equals(action)
-              || "android.hardware.usb.action.USB_ACCESSORY_ATTACHED".equals(action)) {
+          } else if ("android.hardware.usb.action.USB_ACCESSORY_ATTACHED".equals(action)) {
             reason = "usb_attached";
           }
           // 持久化 USB 投屏连接状态：插入/CAR 进入 -> 记住连接；拔线/CAR 退出 -> 清除。
@@ -1987,10 +1983,9 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     int widthDp = 0;
     int heightDp = 0;
     int displayCount = 0;
-    // USB 数据线连接：JoviInCar / 百度 CarLife 走 USB 投屏，手机端通常作为
-    // USB accessory（AOA）或 USB device 接入。这是「车机侧连接」最稳定的
-    // 物理信号——镜像投屏下 UiMode / 外屏 / 方向都可能不变，但 USB 一定连着。
-    // 用它是为了让「车机桌面点击图标拉起 APP」也能稳定进入车机模式。
+    // USB 仅作为诊断信息保留：普通充电 / 连接电脑 adb / U 盘都会产生 USB device 或
+    // PLUGGED_USB，不能作为车机投屏自动横屏的判据。这里只把真正的 AOA USB accessory
+    //（Android Auto / 部分车机互联协议）记为 usbConnected，并且 JS 不再仅凭 USB 自动横屏。
     boolean usbConnected = false;
     boolean usbPlugged = false;
 
@@ -2000,8 +1995,6 @@ public class UtilsModule extends ReactContextBaseJavaModule {
       if (usbManager != null) {
         UsbAccessory[] accessories = usbManager.getAccessoryList();
         if (accessories != null && accessories.length > 0) usbConnected = true;
-        java.util.HashMap<String, UsbDevice> devices = usbManager.getDeviceList();
-        if (devices != null && !devices.isEmpty()) usbConnected = true;
       }
     } catch (Throwable ignored) {
       usbConnected = false;
@@ -2020,10 +2013,8 @@ public class UtilsModule extends ReactContextBaseJavaModule {
     } catch (Throwable ignored) {
       usbPlugged = false;
     }
-    // 查询式检测在 MTP 投屏下可能读空；并入此前由广播持久化的连接记录，
-    // 让「车机桌面点击拉起」也能拿到稳定的 USB 连接事实。
+    // 持久化记录仅用于诊断，不能再把普通 USB 连接伪装成“车机已连接”。
     boolean usbPersisted = isCarUsbConnectedPersisted();
-    if (usbPersisted) usbConnected = true;
 
     // APP 自身窗口所在屏：从手机桌面点图标时是默认屏，从车机桌面点图标
     // 拉起时系统可能把窗口直接放到外接屏，这是一个明确的车机侧发起信号。

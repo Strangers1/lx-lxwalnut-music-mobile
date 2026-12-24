@@ -17,7 +17,7 @@ import { useTheme } from '@/store/theme/hook'
 import { SvgIcon } from '@/components/common/SvgIcon'
 import { getSyncHost } from '@/utils/data'
 import { testConnection, resetClient } from '@/utils/webdav'
-import { manualDownloadBackup, manualUploadBackup } from '@/core/sync/webdavSync'
+import { manualSyncBackup } from '@/core/sync/webdavSync'
 import IsEnable from '@/screens/Home/Views/Setting/settings/Sync/IsEnable.tsx'
 
 export default memo(() => {
@@ -26,10 +26,7 @@ export default memo(() => {
   const isAutoSync = useSettingValue('sync.webdav.autoSync')
   const autoSyncFrequency = useSettingValue('sync.webdav.autoSyncFrequency')
   const isSyncLists = useSettingValue('sync.webdav.syncLists')
-  const isSyncPlayStats = useSettingValue('sync.webdav.syncPlayStats')
-  const isSyncDownloadTasks = useSettingValue('sync.webdav.syncDownloadTasks')
   const isSyncSettings = useSettingValue('sync.webdav.syncSettings')
-  const isSyncThemes = useSettingValue('sync.webdav.syncThemes')
   const isSyncImages = useSettingValue('sync.webdav.syncImages')
   const isSyncCookies = useSettingValue('sync.webdav.syncCookies')
   const webdavUrl = useSettingValue('sync.webdav.url')
@@ -38,15 +35,13 @@ export default memo(() => {
   const webdavPath = useSettingValue('sync.webdav.path')
   const lastSyncTime = useSettingValue('sync.webdav.lastSyncTimeLists')
   const frequencyOptions = [
-    ['realtime', '实时更新'],
-    ['startup', '每次启动更新'],
-    ['daily', '每天更新一次'],
-    ['weekly', '每周更新一次'],
+    ['realtime', '实时同步'],
+    ['startup', '定时同步（启动及每 10 分钟）'],
   ] as const
+  const effectiveFrequency = autoSyncFrequency === 'realtime' ? 'realtime' : 'startup'
 
   const [isTesting, setIsTesting] = useState(false)
-  const [isUploading, setIsUploading] = useState(false)
-  const [isDownloading, setIsDownloading] = useState(false)
+  const [isSyncing, setIsSyncing] = useState(false)
   const [host, setHost] = useState('')
 
   useEffect(() => {
@@ -76,25 +71,15 @@ export default memo(() => {
     }
   }, [isTesting])
 
-  const handleUpload = useCallback(async () => {
-    if (isUploading) return
-    setIsUploading(true)
+  const handleSync = useCallback(async () => {
+    if (isSyncing) return
+    setIsSyncing(true)
     try {
-      await manualUploadBackup()
+      await manualSyncBackup()
     } finally {
-      setIsUploading(false)
+      setIsSyncing(false)
     }
-  }, [isUploading])
-
-  const handleDownload = useCallback(async () => {
-    if (isDownloading) return
-    setIsDownloading(true)
-    try {
-      await manualDownloadBackup()
-    } finally {
-      setIsDownloading(false)
-    }
-  }, [isDownloading])
+  }, [isSyncing])
 
   const handleWebdavSettingChanged =
     (key: keyof LX.AppSetting) => (text: string, callback: (value: string) => void) => {
@@ -118,7 +103,7 @@ export default memo(() => {
             <SelectRow
               label={t('setting_sync_webdav_frequency')}
               options={frequencyOptions.map(([id, label]) => ({ id, label }))}
-              activeId={autoSyncFrequency}
+              activeId={effectiveFrequency}
               onSelect={(id) => {
                 updateSetting({
                   'sync.webdav.autoSyncFrequency':
@@ -134,44 +119,14 @@ export default memo(() => {
               </Text>
             </CheckBoxItem>
           </View>
-          <View style={[styles.syncOption, styles.syncOptionSecond]}>
-            <CheckBoxItem
-              check={isSyncPlayStats}
-              onChange={setSyncOption('sync.webdav.syncPlayStats')}
-            >
-              <Text numberOfLines={1} ellipsizeMode="tail" style={styles.syncOptionLabel}>
-                {t('setting_backup_option_play_stats')}
-              </Text>
-            </CheckBoxItem>
-          </View>
           <View style={styles.syncOption}>
-            <CheckBoxItem
-              check={isSyncDownloadTasks}
-              onChange={setSyncOption('sync.webdav.syncDownloadTasks')}
-            >
-              <Text numberOfLines={1} ellipsizeMode="tail" style={styles.syncOptionLabel}>
-                {t('setting_backup_option_download_tasks')}
-              </Text>
-            </CheckBoxItem>
-          </View>
-          <View style={[styles.syncOption, styles.syncOptionSecond]}>
-            <CheckBoxItem
-              check={isSyncSettings}
-              onChange={setSyncOption('sync.webdav.syncSettings')}
-            >
+            <CheckBoxItem check={isSyncSettings} onChange={setSyncOption('sync.webdav.syncSettings')}>
               <Text numberOfLines={1} ellipsizeMode="tail" style={styles.syncOptionLabel}>
                 {t('setting_backup_option_settings')}
               </Text>
             </CheckBoxItem>
           </View>
           <View style={styles.syncOption}>
-            <CheckBoxItem check={isSyncThemes} onChange={setSyncOption('sync.webdav.syncThemes')}>
-              <Text numberOfLines={1} ellipsizeMode="tail" style={styles.syncOptionLabel}>
-                {t('setting_backup_option_themes')}
-              </Text>
-            </CheckBoxItem>
-          </View>
-          <View style={[styles.syncOption, styles.syncOptionSecond]}>
             <CheckBoxItem check={isSyncImages} onChange={setSyncOption('sync.webdav.syncImages')}>
               <Text numberOfLines={1} ellipsizeMode="tail" style={styles.syncOptionLabel}>
                 {t('setting_backup_option_images')}
@@ -226,11 +181,8 @@ export default memo(() => {
           <Button onPress={handleTestConnection} disabled={isTesting}>
             {isTesting ? '测试中...' : '测试连接'}
           </Button>
-          <Button onPress={handleUpload} disabled={isUploading}>
-            {isUploading ? '上传中...' : '上传所选'}
-          </Button>
-          <Button onPress={handleDownload} disabled={isDownloading}>
-            {isDownloading ? '下载中...' : '下载所选'}
+          <Button onPress={handleSync} disabled={isSyncing}>
+            {isSyncing ? '同步中...' : '立即双向同步'}
           </Button>
         </View>
 

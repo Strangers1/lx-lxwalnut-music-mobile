@@ -5,24 +5,10 @@ import { updateSetting } from '@/core/common'
 import settingState from '@/store/setting/state'
 import { webDAVLog } from '@/core/webdavMusic/logger'
 import { debounce } from '@/utils/common'
-import { getPlayStatsList, loadPlayStats, replacePlayStats } from '@/core/player/playStatsStore'
-import {
-  normalizeDownloadTasksForSync,
-  normalizeRemoteSyncedDownloadTasks,
-  saveDownloadTasks,
-} from '@/utils/data/download'
-import downloadState from '@/store/download/state'
-import { restoreCompatiblePlayStats } from './playHistoryCompat'
 import { validateListBackup } from './listBackupCompat'
 import { getData, saveData } from '@/plugins/storage'
-import {
-  getPlayHistory,
-  getUserApiList,
-  getUserApiScript,
-  savePlayHistory,
-} from '@/utils/data'
+import { getUserApiList, getUserApiScript } from '@/utils/data'
 import { overwriteUserApis } from '@/core/userApi'
-import { getAllThemes, replaceUserThemes } from '@/theme/themes'
 import { base64ToUint8, createZipBytes, parseZip, uint8ToBase64 } from '@/theme/themes/zipUtils'
 import {
   existsFile,
@@ -34,12 +20,9 @@ import {
   writeFile,
 } from '@/utils/fs'
 import {
-  hashSyncObject,
   hashSyncText,
   isSameHashRecord,
   mergeFileMapThreeWay,
-  mergeOrderedEntitiesThreeWay,
-  normalizeThemeForSync,
   stableStringifySync,
 } from './assetMerge'
 import {
@@ -64,9 +47,9 @@ interface ListsSyncFile {
   version?: string
   lastModified: number
   data: LX.List.ListDataFull
-  playStats?: LX.Player.PlayStatsItem[]
-  playHistory?: LX.Player.PlayHistoryItem[]
-  downloadTasks?: LX.Download.DownloadTask[]
+  playStats?: unknown[]
+  playHistory?: unknown[]
+  downloadTasks?: unknown[]
   syncMeta?: {
     schema?: number
     updatedAt?: number
@@ -86,19 +69,7 @@ interface WebDAVSyncState {
   listsBase?: LX.List.ListDataFull
   settingsBase?: Record<string, unknown>
   userApisBase?: SyncUserApisData
-  themesBase?: LX.Theme[]
-  fontsBase?: Record<string, string>
   imagesBase?: Record<string, string>
-  downloadTasksBase?: LX.Download.DownloadTask[]
-  playStatsBase?: {
-    playStats: LX.Player.PlayStatsItem[]
-    playHistory: LX.Player.PlayHistoryItem[]
-  }
-}
-
-interface ListsSyncExtraData {
-  playStats: LX.Player.PlayStatsItem[]
-  downloadTasks: LX.Download.DownloadTask[]
 }
 
 type WebDAVSyncDomain =
@@ -112,34 +83,16 @@ type WebDAVSyncDomain =
 
 const WEBDAV_SYNC_STATE_KEY = '@webdav_sync_state_v2'
 
-// 两端共有的功能设置项（排除 WebDAV/同步连接配置、Cookie、主题 ID 及设备本地项）
+// 两端共有的核心设置项：仅保留音源与播放/歌词/列表偏好，设备相关或低价值项保持本地
 const COMMON_SYNC_SETTING_KEYS = [
-  'common.langId',
   'common.apiSource',
-  'common.navStatus',
-  'player.togglePlayMethod',
   'player.playQuality',
   'player.playQualityMode',
   'player.playQualityBySource',
   'player.isShowLyricTranslation',
   'player.isShowLyricRoma',
   'player.isS2t',
-  'player.isAutoCleanPlayedList',
-  'list.isShowSource',
-  'list.isSaveScrollLocation',
   'list.addMusicLocationType',
-  'download.enable',
-  'download.fileName',
-  'download.writeAlias',
-  'search.isShowHotSearch',
-  'search.isShowHistorySearch',
-  // 两端共有的同步内容勾选项（播放统计勾选为移动端独有，保持本地）
-  'sync.webdav.syncLists',
-  'sync.webdav.syncDownloadTasks',
-  'sync.webdav.syncSettings',
-  'sync.webdav.syncThemes',
-  'sync.webdav.syncImages',
-  'sync.webdav.syncCookies',
 ] as const
 
 let isSyncing = false
@@ -147,13 +100,6 @@ let manualSyncPrompting = false
 let suppressAutoSync = false
 const pendingDomains = new Set<WebDAVSyncDomain>()
 let pendingVersion = 0
-let cachedLegacyDownloadTasks: {
-  urlKey: string
-  tasks: LX.Download.DownloadTask[] | null
-  at: number
-} | null = null
-const getWebdavUrlKey = () =>
-  String(settingState.setting['sync.webdav.url'] || '').trim().replace(/\/+$/, '')
 
 let syncStateCache: WebDAVSyncState | null = null
 let syncStateLoadPromise: Promise<WebDAVSyncState> | null = null
@@ -217,13 +163,10 @@ export const markListsChanged = () => markWebDAVSyncChanged('lists')
 
 global.app_event.on('webdavSyncChanged', (domain: WebDAVSyncDomain) => markWebDAVSyncChanged(domain))
 global.state_event.on('configUpdated', (keys: Array<keyof LX.AppSetting>) => {
+  const sharedSettingKeys = new Set<string>(COMMON_SYNC_SETTING_KEYS)
   for (const key of keys) {
     const keyName = String(key)
-    if (keyName.startsWith('sync.webdav.')) continue
-    if (keyName.startsWith('theme.')) {
-      markWebDAVSyncChanged('themes')
-      continue
-    }
+    if (keyName.startsWith('sync.webdav.') || keyName.startsWith('theme.')) continue
     if (
       keyName === 'common.wy_cookie' ||
       keyName === 'common.tx_cookie' ||
@@ -234,7 +177,7 @@ global.state_event.on('configUpdated', (keys: Array<keyof LX.AppSetting>) => {
       keyName === 'common.wy_serpapi_key'
     ) {
       markWebDAVSyncChanged('cookies')
-    } else {
+    } else if (sharedSettingKeys.has(keyName)) {
       markWebDAVSyncChanged('settings')
     }
   }
@@ -266,10 +209,10 @@ function getRemoteBackupPartPath(name: string): string {
 
 const getWebDAVSelection = (): LX.ConfigFile.BackupSelection => ({
   lists: settingState.setting['sync.webdav.syncLists'],
-  playStats: settingState.setting['sync.webdav.syncPlayStats'],
-  downloadTasks: settingState.setting['sync.webdav.syncDownloadTasks'],
+  playStats: false,
+  downloadTasks: false,
   settings: settingState.setting['sync.webdav.syncSettings'],
-  themes: settingState.setting['sync.webdav.syncThemes'],
+  themes: false,
   images: settingState.setting['sync.webdav.syncImages'],
   cookies: settingState.setting['sync.webdav.syncCookies'],
   webAccounts: false,
@@ -282,10 +225,10 @@ const uploadSelectedBackup = async (
   const selection: LX.ConfigFile.BackupSelection = domains
     ? {
         lists: !!fullSelection.lists && domains.has('lists'),
-        playStats: !!fullSelection.playStats && domains.has('playStats'),
-        downloadTasks: !!fullSelection.downloadTasks && domains.has('downloadTasks'),
+        playStats: false,
+        downloadTasks: false,
         settings: !!fullSelection.settings && domains.has('settings'),
-        themes: !!fullSelection.themes && domains.has('themes'),
+        themes: false,
         images: !!fullSelection.images && domains.has('images'),
         cookies: !!fullSelection.cookies && domains.has('cookies'),
         webAccounts: false,
@@ -324,39 +267,14 @@ export const triggerPeriodicWebDAVSync = async (force = false) => {
 }
 
 export const triggerScheduledWebDAVSync = async () => {
-  const frequency = settingState.setting['sync.webdav.autoSyncFrequency']
-  if (!settingState.setting['sync.webdav.autoSync'] || !settingState.setting['sync.webdav.url'])
+  if (
+    !settingState.setting['sync.webdav.autoSync'] ||
+    !settingState.setting['sync.webdav.url'] ||
+    !isAutomaticSyncEnabled() ||
+    isSyncing
+  )
     return false
-  if (!isAutomaticSyncEnabled()) return false
-
-  const now = new Date()
-  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-  const thursday = new Date(now)
-  thursday.setDate(now.getDate() + (4 - (now.getDay() || 7)))
-  const weekYear = thursday.getFullYear()
-  const weekOne = new Date(weekYear, 0, 4)
-  const weekOneMonday = new Date(weekOne)
-  weekOneMonday.setDate(4 - (weekOne.getDay() || 7) + 1)
-  const weekNumber = Math.floor((thursday.getTime() - weekOneMonday.getTime()) / 604800000) + 1
-  const week = `${weekYear}-W${String(weekNumber).padStart(2, '0')}`
-  const shouldRun =
-    frequency === 'realtime' ||
-    frequency === 'startup' ||
-    (frequency === 'daily' && settingState.setting['sync.webdav.lastAutoSyncDay'] !== day) ||
-    (frequency === 'weekly' && settingState.setting['sync.webdav.lastAutoSyncWeek'] !== week)
-  if (!shouldRun || isSyncing) return false
-  const success = await uploadSelectedBackup()
-  if (!success) return false
-  suppressAutoSync = true
-  try {
-    updateSetting({
-      ...(frequency === 'daily' ? { 'sync.webdav.lastAutoSyncDay': day } : {}),
-      ...(frequency === 'weekly' ? { 'sync.webdav.lastAutoSyncWeek': week } : {}),
-    })
-  } finally {
-    suppressAutoSync = false
-  }
-  return true
+  return uploadSelectedBackup()
 }
 
 interface WebDAVBackupFile extends LX.ConfigFile.AllDataV3 {
@@ -499,278 +417,12 @@ const normalizeRemoteListsData = (value: unknown): ListsSyncFile => {
         ? remoteData.lastModified
         : 0,
     data: validateListBackup(remoteData.data),
-    playStats: restoreCompatiblePlayStats(remoteData.playStats, remoteData.playHistory),
+    playStats: Array.isArray(remoteData.playStats) ? remoteData.playStats : undefined,
     playHistory: Array.isArray(remoteData.playHistory) ? remoteData.playHistory : undefined,
     downloadTasks: Array.isArray(remoteData.downloadTasks) ? remoteData.downloadTasks : undefined,
     syncMeta:
       remoteData.syncMeta && typeof remoteData.syncMeta === 'object' ? remoteData.syncMeta : undefined,
   }
-}
-
-const normalizePlayStatsForSync = (stats: unknown): LX.Player.PlayStatsItem[] =>
-  Array.isArray(stats)
-    ? stats
-        .filter((item): item is LX.Player.PlayStatsItem =>
-          !!item && typeof item === 'object' && typeof (item as LX.Player.PlayStatsItem).id === 'string'
-        )
-        .slice()
-        .sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0))
-        .slice(0, 30000)
-    : []
-
-const normalizePlayHistoryForSync = (history: unknown): LX.Player.PlayHistoryItem[] =>
-  Array.isArray(history)
-    ? history
-        .filter((item): item is LX.Player.PlayHistoryItem =>
-          !!item &&
-          typeof item === 'object' &&
-          typeof (item as LX.Player.PlayHistoryItem).id === 'string'
-        )
-        .slice()
-        .sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0))
-    : []
-
-const getLocalPlayStatsForSync = async () => {
-  await loadPlayStats()
-  return normalizePlayStatsForSync(getPlayStatsList())
-}
-
-const getLocalPlayHistoryForSync = async (): Promise<LX.Player.PlayHistoryItem[]> =>
-  normalizePlayHistoryForSync(await getPlayHistory())
-
-const readRemotePlayStatsFile = async (): Promise<{
-  playStats: LX.Player.PlayStatsItem[]
-  playHistory: LX.Player.PlayHistoryItem[]
-  lastModified: number
-} | null> => {
-  let content = await webdav.downloadFile(getRemoteBackupPartPath('play-stats.json'))
-  if (content) {
-    const parsed = JSON.parse(content) as { data?: Record<string, unknown>; lastModified?: unknown }
-    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') {
-      throw new Error('云端播放统计文件格式无效')
-    }
-    return {
-      playStats: restoreCompatiblePlayStats(parsed.data.playStats, parsed.data.playHistory),
-      playHistory: normalizePlayHistoryForSync(parsed.data.playHistory),
-      lastModified: typeof parsed.lastModified === 'number' ? parsed.lastModified : 0,
-    }
-  }
-  // 兼容旧版本：播放统计和播放历史可能内嵌在 playlists.json 中
-  content = await webdav.downloadFile(getRemoteListsFilePath())
-  if (!content) content = await webdav.downloadFile(getRemoteBackupPartPath('lists.json'))
-  if (!content) return null
-  const parsed = JSON.parse(content) as Record<string, unknown>
-  if (!parsed || typeof parsed !== 'object') return null
-  const hasStats = Array.isArray(parsed.playStats)
-  const hasHistory = Array.isArray(parsed.playHistory)
-  if (!hasStats && !hasHistory) return null
-  return {
-    playStats: restoreCompatiblePlayStats(parsed.playStats, parsed.playHistory),
-    playHistory: normalizePlayHistoryForSync(parsed.playHistory),
-    lastModified: typeof parsed.lastModified === 'number' ? parsed.lastModified : 0,
-  }
-}
-
-const syncPlayStatsCore = async (): Promise<SyncCoreResult> => {
-  let remoteFile: Awaited<ReturnType<typeof readRemotePlayStatsFile>>
-  try {
-    remoteFile = await readRemotePlayStatsFile()
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`读取云端播放统计失败，已取消同步以避免覆盖云端数据: ${message}`)
-  }
-  const localStats = await getLocalPlayStatsForSync()
-  const localHistory = await getLocalPlayHistoryForSync()
-  const state = await loadSyncState()
-  const mergedStats = normalizePlayStatsForSync(
-    remoteFile
-      ? mergeOrderedEntitiesThreeWay(
-          state.playStatsBase?.playStats,
-          localStats,
-          remoteFile.playStats,
-          (item) => item.id,
-          (item) => hashSyncObject(item)
-        )
-      : localStats
-  )
-  const mergedHistory = normalizePlayHistoryForSync(
-    remoteFile
-      ? mergeOrderedEntitiesThreeWay(
-          state.playStatsBase?.playHistory,
-          localHistory,
-          remoteFile.playHistory,
-          (item) => item.id,
-          (item) => hashSyncObject(item)
-        )
-      : localHistory
-  )
-
-  const localChanged =
-    stableStringifySync(localStats) !== stableStringifySync(mergedStats) ||
-    stableStringifySync(localHistory) !== stableStringifySync(mergedHistory)
-  if (localChanged) {
-    await withAutoSyncSuppressed(async () => {
-      await replacePlayStats(mergedStats)
-      if (stableStringifySync(localHistory) !== stableStringifySync(mergedHistory)) {
-        await savePlayHistory(mergedHistory)
-        global.app_event.playHistoryUpdated()
-      }
-    })
-  }
-
-  const mergedData = { playStats: mergedStats, playHistory: mergedHistory }
-  const remoteEmpty = !remoteFile
-  const mergedEmpty = !mergedStats.length && !mergedHistory.length
-  let uploaded = false
-  let timestamp: number | null = remoteFile?.lastModified || null
-  if (remoteEmpty) {
-    if (!mergedEmpty) {
-      timestamp = Date.now()
-      await webdav.uploadFile(
-        getRemoteBackupPartPath('play-stats.json'),
-        JSON.stringify({ version: '3', lastModified: timestamp, data: mergedData })
-      )
-      uploaded = true
-    }
-  } else if (
-    remoteFile &&
-    stableStringifySync(mergedData) !==
-      stableStringifySync({
-        playStats: remoteFile.playStats,
-        playHistory: remoteFile.playHistory,
-      })
-  ) {
-    // 即使合并结果为空也要写回空文件，让“清空播放统计”的删除能够同步到另一端
-    timestamp = Date.now()
-    await webdav.uploadFile(
-      getRemoteBackupPartPath('play-stats.json'),
-      JSON.stringify({ version: '3', lastModified: timestamp, data: mergedData })
-    )
-    uploaded = true
-  }
-  await saveSyncState({ playStatsBase: mergedData })
-  return { timestamp, uploaded, appliedLocal: localChanged }
-}
-
-const readRemoteDownloadTasksFile = async (): Promise<{
-  downloadTasks: LX.Download.DownloadTask[]
-  fromStandalone: boolean
-  lastModified: number
-} | null> => {
-  let content = await webdav.downloadFile(getRemoteBackupPartPath('download-tasks.json'))
-  if (content) {
-    const parsed = JSON.parse(content) as { data?: Record<string, unknown>; lastModified?: unknown }
-    const data = parsed?.data
-    if (!data || typeof data !== 'object') throw new Error('云端下载任务文件格式无效')
-    return {
-      downloadTasks: normalizeDownloadTasksForSync(
-        Array.isArray(data.downloadTasks) ? (data.downloadTasks as LX.Download.DownloadTask[]) : []
-      ),
-      fromStandalone: true,
-      lastModified: typeof parsed.lastModified === 'number' ? parsed.lastModified : 0,
-    }
-  }
-  // 兼容旧版本：下载任务可能内嵌在 playlists.json 中；同一轮同步刚读过歌单时直接复用，避免重复下载
-  if (
-    cachedLegacyDownloadTasks &&
-    cachedLegacyDownloadTasks.urlKey === getWebdavUrlKey() &&
-    Date.now() - cachedLegacyDownloadTasks.at < 10 * 1000
-  ) {
-    const tasks = cachedLegacyDownloadTasks.tasks
-    if (!tasks) return null
-    return {
-      downloadTasks: normalizeDownloadTasksForSync(tasks),
-      fromStandalone: false,
-      lastModified: 0,
-    }
-  }
-  content = await webdav.downloadFile(getRemoteListsFilePath())
-  if (!content) content = await webdav.downloadFile(getRemoteBackupPartPath('lists.json'))
-  if (!content) return null
-  const parsed = JSON.parse(content) as Record<string, unknown>
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.downloadTasks)) return null
-  return {
-    downloadTasks: normalizeDownloadTasksForSync(
-      parsed.downloadTasks as LX.Download.DownloadTask[]
-    ),
-    fromStandalone: false,
-    lastModified: typeof parsed.lastModified === 'number' ? parsed.lastModified : 0,
-  }
-}
-
-const syncDownloadTasksCore = async (): Promise<SyncCoreResult> => {
-  let remoteFile: Awaited<ReturnType<typeof readRemoteDownloadTasksFile>>
-  try {
-    remoteFile = await readRemoteDownloadTasksFile()
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`读取云端下载任务失败，已取消同步以避免覆盖云端数据: ${message}`)
-  }
-  const localNormalized = normalizeDownloadTasksForSync(downloadState.tasks)
-  const state = await loadSyncState()
-  const merged = normalizeDownloadTasksForSync(
-    remoteFile
-      ? mergeOrderedEntitiesThreeWay(
-          state.downloadTasksBase,
-          localNormalized,
-          remoteFile.downloadTasks,
-          (task) => task.id,
-          (task) => hashSyncObject(task)
-        )
-      : localNormalized
-  ).sort((a, b) => b.createdAt - a.createdAt)
-
-  let appliedLocal = false
-  if (stableStringifySync(localNormalized) !== stableStringifySync(merged)) {
-    const localTaskMap = new Map(downloadState.tasks.map((task) => [task.id, task]))
-    const remoteNormalized = normalizeRemoteSyncedDownloadTasks(merged)
-    const nextTasks = remoteNormalized
-      .map((task) => {
-        const localTask = localTaskMap.get(task.id)
-        if (!localTask) return task
-        return {
-          ...task,
-          status: localTask.status,
-          errorMsg: localTask.errorMsg,
-          progress: localTask.progress,
-          metadataStatus: localTask.metadataStatus,
-          isRemoteSynced: localTask.isRemoteSynced,
-        }
-      })
-      .sort((a, b) => b.createdAt - a.createdAt)
-    await withAutoSyncSuppressed(async () => {
-      downloadState.tasks = nextTasks
-      await saveDownloadTasks(nextTasks)
-      global.app_event.download_list_changed()
-    })
-    appliedLocal = true
-  }
-
-  let uploaded = false
-  let timestamp: number | null = remoteFile?.lastModified || null
-  const mergedEmpty = !merged.length
-  if (!remoteFile) {
-    if (!mergedEmpty) {
-      timestamp = Date.now()
-      await webdav.uploadFile(
-        getRemoteBackupPartPath('download-tasks.json'),
-        JSON.stringify({ version: '3', lastModified: timestamp, data: { downloadTasks: merged } })
-      )
-      uploaded = true
-    }
-  } else if (
-    !remoteFile.fromStandalone ||
-    stableStringifySync(merged) !== stableStringifySync(remoteFile.downloadTasks)
-  ) {
-    timestamp = Date.now()
-    await webdav.uploadFile(
-      getRemoteBackupPartPath('download-tasks.json'),
-      JSON.stringify({ version: '3', lastModified: timestamp, data: { downloadTasks: merged } })
-    )
-    uploaded = true
-  }
-  await saveSyncState({ downloadTasksBase: merged })
-  return { timestamp, uploaded, appliedLocal }
 }
 
 const collectLocalFilesMap = async (dirNames: string[]): Promise<Record<string, string>> => {
@@ -827,12 +479,6 @@ const applyMergedFilesToLocal = async (
   }
 }
 
-const getThemeKey = (theme: LX.Theme): string =>
-  (theme && typeof theme.id === 'string' && theme.id) ||
-  (theme && typeof theme.name === 'string' ? theme.name : '')
-const getThemeHash = (theme: LX.Theme): string =>
-  hashSyncObject(normalizeThemeForSync(theme))
-
 const readRemoteBinaryZip = async (fileName: string) => {
   const content = await webdav.downloadBinaryFile(getRemoteBackupPartPath(fileName))
   if (!content) return null
@@ -842,135 +488,6 @@ const readRemoteBinaryZip = async (fileName: string) => {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`${fileName} 解析失败: ${message}`)
   }
-}
-
-const readRemoteThemesZip = async (): Promise<{
-  themes: LX.Theme[]
-  fonts: Record<string, string>
-} | null> => {
-  const files = await readRemoteBinaryZip('themes.zip')
-  if (!files) return null
-  const metadata = files.find((file) => file.name === 'themes.json')
-  if (!metadata) throw new Error('themes.zip 缺少 themes.json')
-  let parsed: Record<string, unknown>
-  try {
-    parsed = JSON.parse(metadata.dataStr) as Record<string, unknown>
-  } catch {
-    throw new Error('themes.zip 的 themes.json 格式无效')
-  }
-  const data = parsed?.data as Record<string, unknown> | undefined
-  const rawThemes = Array.isArray(data?.themesData)
-    ? data.themesData
-    : Array.isArray((parsed as Record<string, unknown>)?.themesData)
-      ? (parsed as Record<string, unknown>).themesData
-      : null
-  if (!rawThemes) throw new Error('themes.zip 缺少主题列表')
-  const fonts: Record<string, string> = {}
-  for (const file of files) {
-    if (!file.name.startsWith('fonts/')) continue
-    fonts[file.name] = uint8ToBase64(file.data)
-  }
-  return { themes: rawThemes as LX.Theme[], fonts }
-}
-
-const syncThemesCore = async (): Promise<SyncCoreResult> => {
-  let localThemes: LX.Theme[] = []
-  try {
-    localThemes = (await getAllThemes()).userThemes ?? []
-  } catch {
-    localThemes = []
-  }
-  const localFonts = await collectLocalFilesMap(['fonts'])
-  const localFontHashes = getFileHashMap(localFonts)
-  let remote: Awaited<ReturnType<typeof readRemoteThemesZip>>
-  try {
-    remote = await readRemoteThemesZip()
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`读取云端主题失败，已取消同步以避免覆盖云端数据: ${message}`)
-  }
-  const state = await loadSyncState()
-  let mergedThemes: LX.Theme[]
-  let fontPlan: { hashes: Record<string, string>; picks: Record<string, 'local' | 'remote'> }
-  if (!remote) {
-    mergedThemes = localThemes.slice()
-    fontPlan = {
-      hashes: localFontHashes,
-      picks: Object.fromEntries(Object.keys(localFontHashes).map((key) => [key, 'local' as const])),
-    }
-  } else {
-    mergedThemes = mergeOrderedEntitiesThreeWay(
-      state.themesBase,
-      localThemes,
-      remote.themes,
-      getThemeKey,
-      getThemeHash
-    )
-    const remoteFontHashes = getFileHashMap(remote.fonts)
-    fontPlan = mergeFileMapThreeWay(state.fontsBase, localFontHashes, remoteFontHashes)
-  }
-
-  const toThemeHashMap = (list: LX.Theme[]) => {
-    const map: Record<string, string> = {}
-    for (const theme of list) map[getThemeKey(theme)] = getThemeHash(theme)
-    return map
-  }
-  const themesChangedLocal = stableStringifySync(localThemes) !== stableStringifySync(mergedThemes)
-  const fontsChangedLocal = !isSameHashRecord(localFontHashes, fontPlan.hashes)
-  let appliedLocal = false
-  if (themesChangedLocal || fontsChangedLocal) {
-    await withAutoSyncSuppressed(async () => {
-      if (themesChangedLocal) await replaceUserThemes(mergedThemes)
-      if (fontsChangedLocal) {
-        if (remote) {
-          await applyMergedFilesToLocal(
-            ['fonts'],
-            localFonts,
-            fontPlan.hashes,
-            remote.fonts,
-            fontPlan.picks
-          )
-        } else {
-          await applyMergedFilesToLocal(['fonts'], localFonts, fontPlan.hashes, {}, {})
-        }
-      }
-    })
-    appliedLocal = true
-  }
-
-  const mergedEmpty = !mergedThemes.length && !Object.keys(fontPlan.hashes).length
-  const remoteSame =
-    !!remote &&
-    isSameHashRecord(toThemeHashMap(mergedThemes), toThemeHashMap(remote.themes)) &&
-    isSameHashRecord(fontPlan.hashes, getFileHashMap(remote.fonts))
-  let uploaded = false
-  let timestamp: number | null = null
-  if ((!remote && !mergedEmpty) || (remote && !remoteSame)) {
-    timestamp = Date.now()
-    const files: Array<{ name: string; data: string | Uint8Array }> = [
-      {
-        name: 'themes.json',
-        data: JSON.stringify({
-          version: '3',
-          lastModified: timestamp,
-          data: { themesData: mergedThemes },
-        }),
-      },
-    ]
-    for (const name of Object.keys(fontPlan.hashes)) {
-      const content =
-        fontPlan.picks[name] === 'remote' ? remote?.fonts[name] : localFonts[name]
-      if (content == null) continue
-      files.push({ name, data: base64ToUint8(content) })
-    }
-    await webdav.uploadBinaryFile(
-      getRemoteBackupPartPath('themes.zip'),
-      createZipBytes(files)
-    )
-    uploaded = true
-  }
-  await saveSyncState({ themesBase: mergedThemes, fontsBase: fontPlan.hashes })
-  return { timestamp, uploaded, appliedLocal }
 }
 
 const readRemoteImagesZip = async (): Promise<{
@@ -1139,12 +656,6 @@ const readRemoteListsFile = async (): Promise<ListsSyncFile | null> => {
     throw new Error('云端歌单文件格式无效')
   }
   const normalizedLists = normalizeRemoteListsData(parsed)
-  // 记住云端歌单是否内嵌旧版下载任务，供本轮独立任务同步复用
-  cachedLegacyDownloadTasks = {
-    urlKey: getWebdavUrlKey(),
-    tasks: Array.isArray(normalizedLists.downloadTasks) ? normalizedLists.downloadTasks : null,
-    at: Date.now(),
-  }
   return normalizedLists
 }
 
@@ -1172,37 +683,14 @@ const MOBILE_QUALITY_VALUES = [
   'atmos_plus',
   'master',
 ] as const
-const SHARED_NAV_STATUS_KEYS = ['nav_top', 'nav_love', 'nav_my_playlist'] as const
-const PLAY_METHOD_VALUES = ['listLoop', 'random', 'list', 'singleLoop', 'none', 'heartbeat'] as const
-const DOWNLOAD_FILE_NAME_VALUES = ['歌名 - 歌手', '歌手 - 歌名', '歌名'] as const
 const BOOLEAN_COMMON_SETTING_KEYS = new Set<string>([
   'player.isShowLyricTranslation',
   'player.isShowLyricRoma',
   'player.isS2t',
-  'player.isAutoCleanPlayedList',
-  'list.isShowSource',
-  'list.isSaveScrollLocation',
-  'download.enable',
-  'download.writeAlias',
-  'search.isShowHotSearch',
-  'search.isShowHistorySearch',
-  'sync.webdav.syncLists',
-  'sync.webdav.syncDownloadTasks',
-  'sync.webdav.syncSettings',
-  'sync.webdav.syncThemes',
-  'sync.webdav.syncImages',
-  'sync.webdav.syncCookies',
 ])
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
-
-const normalizeCloudLocale = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') return undefined
-  const normalized = value.trim().toLowerCase().replace(/-/g, '_')
-  if (normalized === 'zh_cn' || normalized === 'zh_tw') return normalized
-  return undefined
-}
 
 // 桌面端与移动端对无损/高解析度音质的命名不同，写入移动端前统一转换成移动端可识别的档位
 const normalizeQualityForMobile = (value: unknown): LX.Quality | undefined => {
@@ -1226,22 +714,8 @@ const normalizeQualityMapForMobile = (value: unknown): Record<string, LX.Quality
 const sanitizeCommonSettingValue = (key: string, value: unknown): unknown => {
   if (BOOLEAN_COMMON_SETTING_KEYS.has(key)) return typeof value === 'boolean' ? value : undefined
   switch (key) {
-    case 'common.langId':
-      return normalizeCloudLocale(value)
     case 'common.apiSource':
       return typeof value === 'string' && value.trim() ? value : undefined
-    case 'common.navStatus': {
-      if (!isPlainObject(value)) return undefined
-      const navStatus: Record<string, boolean> = {}
-      for (const navKey of SHARED_NAV_STATUS_KEYS) {
-        if (typeof value[navKey] === 'boolean') navStatus[navKey] = value[navKey]
-      }
-      return Object.keys(navStatus).length ? navStatus : undefined
-    }
-    case 'player.togglePlayMethod':
-      return typeof value === 'string' && (PLAY_METHOD_VALUES as readonly string[]).includes(value)
-        ? value
-        : undefined
     case 'player.playQuality':
       return normalizeQualityForMobile(value)
     case 'player.playQualityMode':
@@ -1250,10 +724,6 @@ const sanitizeCommonSettingValue = (key: string, value: unknown): unknown => {
       return normalizeQualityMapForMobile(value)
     case 'list.addMusicLocationType':
       return value === 'top' || value === 'bottom' ? value : undefined
-    case 'download.fileName':
-      return typeof value === 'string' && (DOWNLOAD_FILE_NAME_VALUES as readonly string[]).includes(value)
-        ? value
-        : undefined
     default:
       return value
   }
@@ -1391,14 +861,7 @@ const syncSettingsCore = async (): Promise<SyncCoreResult> => {
     if (!Object.prototype.hasOwnProperty.call(merged, key)) continue
     if (isSameValue(localCommon[key], merged[key])) continue
     if (key === 'common.apiSource' && !canUseMergedApiSource) continue
-    if (key === 'common.navStatus' && isPlainObject(merged[key])) {
-      const currentNavStatus = isPlainObject(settingState.setting['common.navStatus'])
-        ? settingState.setting['common.navStatus']
-        : {}
-      updates[key] = { ...currentNavStatus, ...merged[key] }
-    } else {
-      updates[key] = merged[key]
-    }
+    updates[key] = merged[key]
   }
   let appliedLocal = false
   if (Object.keys(updates).length) {
@@ -1461,15 +924,12 @@ const executeSelectedSync = async (
       await syncSettingsCore()
     }
     if (selection.lists) await syncListsCore()
-    if (selection.playStats) await syncPlayStatsCore()
-    if (selection.downloadTasks) await syncDownloadTasksCore()
-    if (selection.themes) await syncThemesCore()
     if (selection.images) await syncImagesCore()
     if (selection.cookies) await syncCookiesCore()
     return Date.now()
   })
 
-const runManualSync = async (mode: 'upload' | 'download') => {
+const runManualSync = async () => {
   if (isSyncing || manualSyncPrompting) {
     toast('正在同步中，请稍后...')
     return
@@ -1512,7 +972,7 @@ const runManualSync = async (mode: 'upload' | 'download') => {
     toast('WebDAV 双向同步完成！')
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error)
-    webDAVLog.error(`manual_backup_${mode}_failed reason=${message}`)
+    webDAVLog.error(`manual_backup_failed reason=${message}`)
     toast(`同步失败: ${message}`, 'long')
   } finally {
     isSyncing = false
@@ -1520,10 +980,14 @@ const runManualSync = async (mode: 'upload' | 'download') => {
   }
 }
 
+export async function manualSyncBackup() {
+  await runManualSync()
+}
+
 export async function manualUploadBackup() {
-  await runManualSync('upload')
+  await runManualSync()
 }
 
 export async function manualDownloadBackup() {
-  await runManualSync('download')
+  await runManualSync()
 }
